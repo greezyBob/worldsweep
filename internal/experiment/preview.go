@@ -1,0 +1,104 @@
+package experiment
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+)
+
+const (
+	maxRuns           = 256
+	maxGridParameters = 16
+)
+
+type Spec struct {
+	Name           string              `json:"name"`
+	Workload       string              `json:"workload"`
+	Seeds          []uint32            `json:"seeds"`
+	Grid           map[string][]string `json:"grid"`
+	GPUsPerRun     int                 `json:"gpus_per_run"`
+	TimeoutSeconds int                 `json:"timeout_seconds"`
+}
+
+type Run struct {
+	Ordinal    int               `json:"ordinal"`
+	Seed       uint32            `json:"seed"`
+	Parameters map[string]string `json:"parameters"`
+}
+
+type Plan struct {
+	Spec     Spec  `json:"spec"`
+	RunCount int   `json:"run_count"`
+	Runs     []Run `json:"runs"`
+}
+
+func Preview(spec Spec) (Plan, error) {
+	spec.Name = strings.TrimSpace(spec.Name)
+	spec.Workload = strings.TrimSpace(spec.Workload)
+	if spec.Name == "" || spec.Workload == "" {
+		return Plan{}, fmt.Errorf("name and workload are required")
+	}
+	if spec.GPUsPerRun != 1 {
+		return Plan{}, fmt.Errorf("gpus_per_run must be 1")
+	}
+	if spec.TimeoutSeconds < 1 {
+		return Plan{}, fmt.Errorf("timeout_seconds must be positive")
+	}
+	if len(spec.Seeds) == 0 {
+		return Plan{}, fmt.Errorf("at least one seed is required")
+	}
+	if len(spec.Seeds) > maxRuns {
+		return Plan{}, fmt.Errorf("preview exceeds the limit of %d runs", maxRuns)
+	}
+	if len(spec.Grid) > maxGridParameters {
+		return Plan{}, fmt.Errorf("grid exceeds the limit of %d parameters", maxGridParameters)
+	}
+	seeds := make(map[uint32]struct{}, len(spec.Seeds))
+	for _, seed := range spec.Seeds {
+		if _, exists := seeds[seed]; exists {
+			return Plan{}, fmt.Errorf("duplicate seed: %d", seed)
+		}
+		seeds[seed] = struct{}{}
+	}
+
+	keys := slices.Sorted(maps.Keys(spec.Grid))
+	runCount := len(spec.Seeds)
+	for _, key := range keys {
+		values := spec.Grid[key]
+		if strings.TrimSpace(key) != key || key == "" || key == "seed" {
+			return Plan{}, fmt.Errorf("invalid grid parameter name: %q", key)
+		}
+		if len(values) == 0 {
+			return Plan{}, fmt.Errorf("grid parameter %q needs at least one value", key)
+		}
+		if len(values) > maxRuns/runCount {
+			return Plan{}, fmt.Errorf("preview exceeds the limit of %d runs", maxRuns)
+		}
+		seen := make(map[string]struct{}, len(values))
+		for _, value := range values {
+			if strings.TrimSpace(value) == "" {
+				return Plan{}, fmt.Errorf("grid parameter %q contains a blank value", key)
+			}
+			if _, exists := seen[value]; exists {
+				return Plan{}, fmt.Errorf("grid parameter %q has duplicate value %q", key, value)
+			}
+			seen[value] = struct{}{}
+		}
+		runCount *= len(values)
+	}
+
+	runs := make([]Run, 0, runCount)
+	for index := range runCount {
+		seed := spec.Seeds[index%len(spec.Seeds)]
+		combination := index / len(spec.Seeds)
+		parameters := make(map[string]string, len(keys))
+		for _, key := range slices.Backward(keys) {
+			values := spec.Grid[key]
+			parameters[key] = values[combination%len(values)]
+			combination /= len(values)
+		}
+		runs = append(runs, Run{Ordinal: index + 1, Seed: seed, Parameters: parameters})
+	}
+	return Plan{Spec: spec, RunCount: runCount, Runs: runs}, nil
+}
