@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/greezyBob/worldsweep/internal/api"
+	"github.com/greezyBob/worldsweep/internal/runstore"
 )
 
 func main() {
@@ -38,13 +39,25 @@ func serve(addr string, logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var store *runstore.Store
+	if url := os.Getenv("WORLDSWEEP_DATABASE_URL"); url != "" {
+		openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		var err error
+		store, err = runstore.Open(openCtx, url)
+		cancel()
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+	}
+
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
 	server := &http.Server{
-		Handler:           api.Handler(),
+		Handler:           api.WithRuns(store),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,

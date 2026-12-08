@@ -1,0 +1,95 @@
+package runstore
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/greezyBob/worldsweep/internal/experiment"
+	_ "github.com/lib/pq"
+)
+
+type Store struct{ db *sql.DB }
+
+type Record struct {
+	ID        string          `json:"id"`
+	Status    string          `json:"status"`
+	CreatedAt time.Time       `json:"created_at"`
+	Plan      experiment.Plan `json:"plan"`
+	Image     string          `json:"image,omitempty"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Error     string          `json:"error,omitempty"`
+}
+
+var ErrConflict = errors.New("run ID already belongs to a different plan")
+
+func Open(ctx context.Context, url string) (*Store, error) {
+	db, err := sql.Open("postgres", url)
+	if err != nil {
+		return nil, err
+	}
+	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS runs (
+		id uuid PRIMARY KEY,
+		status text NOT NULL DEFAULT 'queued',
+		created_at timestamptz NOT NULL DEFAULT now(),
+		plan jsonb NOT NULL
+	);
+	ALTER TABLE runs ADD COLUMN IF NOT EXISTS image text,
+		ADD COLUMN IF NOT EXISTS result jsonb,
+		ADD COLUMN IF NOT EXISTS failure text;
+	CREATE TABLE IF NOT EXISTS sweeps (
+		id uuid PRIMARY KEY, plan jsonb NOT NULL
+	);
+	ALTER TABLE runs ADD COLUMN IF NOT EXISTS sweep_id uuid REFERENCES sweeps(id),
+		ADD COLUMN IF NOT EXISTS sweep_ordinal integer;
+	CREATE UNIQUE INDEX IF NOT EXISTS runs_sweep_order ON runs(sweep_id,sweep_ordinal) WHERE sweep_id IS NOT NULL`)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) Put(ctx context.Context, id string, plan experiment.Plan) (Record, bool, error) {
+	data, err := json.Marshal(plan)
+	if err != nil {
+		return Record{}, false, err
+	}
+	result, err := s.db.ExecContext(ctx, `INSERT INTO runs (id, plan) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, id, string(data))
+	if err != nil {
+		return Record{}, false, err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return Record{}, false, err
+	}
+	record, err := s.Get(ctx, id)
+	if err == nil && rows == 0 {
+		existing, err := json.Marshal(record.Plan)
+		if err != nil {
+			return Record{}, false, err
+		}
+		if string(existing) != string(data) {
+			return Record{}, false, ErrConflict
+		}
+	}
+	return record, rows == 1, err
+}
+
+func (s *Store) Get(ctx context.Context, id string) (Record, error) {
+	var record Record
+	var data []byte
+	var result []byte
+	err := s.db.QueryRowContext(ctx, `SELECT id, status, created_at, plan, coalesce(image,''), result, coalesce(failure,'') FROM runs WHERE id = $1`, id).
+		Scan(&record.ID, &record.Status, &record.CreatedAt, &data, &record.Image, &result, &record.Error)
+	if err != nil {
+		return Record{}, err
+	}
+	err = json.Unmarshal(data, &record.Plan)
+	record.Result = result
+	return record, err
+}

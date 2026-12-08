@@ -33,6 +33,24 @@ type Plan struct {
 	Runs     []Run `json:"runs"`
 }
 
+// SingleRunPlans narrows each previewed combination to a standalone plan in
+// sweep order. Within each standalone plan the only run has ordinal one.
+func (p Plan) SingleRunPlans() []Plan {
+	children := make([]Plan, 0, len(p.Runs))
+	for _, run := range p.Runs {
+		spec := p.Spec
+		spec.Seeds = []uint32{run.Seed}
+		spec.Grid = make(map[string][]string, len(run.Parameters))
+		for key, value := range run.Parameters {
+			spec.Grid[key] = []string{value}
+		}
+		run.Ordinal = 1
+		run.Parameters = maps.Clone(run.Parameters)
+		children = append(children, Plan{Spec: spec, RunCount: 1, Runs: []Run{run}})
+	}
+	return children
+}
+
 func Preview(spec Spec) (Plan, error) {
 	spec.Name = strings.TrimSpace(spec.Name)
 	spec.Workload = strings.TrimSpace(spec.Workload)

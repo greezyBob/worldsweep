@@ -32,6 +32,21 @@ func TestPreviewExpandsGridInStableOrder(t *testing.T) {
 	if plan.RunCount != len(want) || !reflect.DeepEqual(plan.Runs, want) {
 		t.Fatalf("got %d runs: %+v", plan.RunCount, plan.Runs)
 	}
+	children := plan.SingleRunPlans()
+	if len(children) != len(want) {
+		t.Fatalf("got %d child plans, want %d", len(children), len(want))
+	}
+	for i, child := range children {
+		expected := want[i]
+		expected.Ordinal = 1
+		if !reflect.DeepEqual(child.Runs, []Run{expected}) {
+			t.Fatalf("child %d: got %+v, want %+v", i, child.Runs, expected)
+		}
+		replanned, err := Preview(child.Spec)
+		if err != nil || !reflect.DeepEqual(child, replanned) {
+			t.Fatalf("child %d spec does not reproduce its plan: %+v, %v", i, child, err)
+		}
+	}
 }
 
 func TestPreviewRejectsOversizedGrid(t *testing.T) {
