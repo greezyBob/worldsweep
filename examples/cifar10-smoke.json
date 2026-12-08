@@ -1,0 +1,8 @@
+{
+  "name": "Small CIFAR-10 smoke run",
+  "workload": "cifar10-cnn-smoke-v1",
+  "seeds": [7],
+  "grid": {"precision": ["fp32"]},
+  "gpus_per_run": 1,
+  "timeout_seconds": 120
+}
