@@ -14,6 +14,7 @@ import (
 
 	"github.com/greezyBob/worldsweep/internal/api"
 	"github.com/greezyBob/worldsweep/internal/runstore"
+	"github.com/greezyBob/worldsweep/internal/webhook"
 )
 
 func main() {
@@ -68,6 +69,16 @@ func serve(addr string, logger *slog.Logger) error {
 		return err
 	}
 	defer listener.Close()
+	if endpoint := os.Getenv("WORLDSWEEP_WEBHOOK_URL"); endpoint != "" {
+		dispatcher, err := webhook.New(store, endpoint)
+		if err != nil {
+			return err
+		}
+		dispatchCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); dispatcher.Run(dispatchCtx, logger) }()
+		defer func() { cancel(); <-done }()
+	}
 	server := &http.Server{
 		Handler:           api.WithRuns(store),
 		ReadHeaderTimeout: 5 * time.Second,

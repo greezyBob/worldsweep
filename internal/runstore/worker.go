@@ -54,6 +54,29 @@ func (s *Store) WithSlot(ctx context.Context, image string, execute func(Record)
 	} else {
 		payload = string(result)
 	}
-	_, err = conn.ExecContext(ctx, `UPDATE runs SET status=$2, result=$3, failure=$4 WHERE id=$1`, id, status, payload, failure)
-	return err
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var sweep sql.NullString
+	err = tx.QueryRowContext(ctx, `UPDATE runs SET status=$2, result=$3, failure=$4 WHERE id=$1 RETURNING sweep_id`, id, status, payload, failure).Scan(&sweep)
+	if err != nil {
+		return err
+	}
+	if sweep.Valid {
+		_, err = tx.ExecContext(ctx, `INSERT INTO completion_events(kind,resource_id,succeeded,failed)
+			SELECT 'sweep.completed',$1,count(*) FILTER (WHERE status='succeeded'),count(*) FILTER (WHERE status='failed')
+			FROM runs WHERE sweep_id=$1
+			HAVING bool_and(status IN ('succeeded','failed'))
+			ON CONFLICT (kind,resource_id) DO NOTHING`, sweep.String)
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO completion_events(kind,resource_id,succeeded,failed)
+			VALUES ('run.completed',$1,($2::text='succeeded')::int,($2::text='failed')::int)
+			ON CONFLICT (kind,resource_id) DO NOTHING`, id, status)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }

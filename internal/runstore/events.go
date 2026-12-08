@@ -1,0 +1,49 @@
+package runstore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+)
+
+type Completion struct {
+	ID          string    `json:"event_id"`
+	Type        string    `json:"type"`
+	ResourceID  string    `json:"resource_id"`
+	CompletedAt time.Time `json:"completed_at"`
+	Succeeded   int       `json:"succeeded"`
+	Failed      int       `json:"failed"`
+	Path        string    `json:"resource_path"`
+}
+
+// ClaimCompletion leases an event longer than the dispatcher's HTTP timeout.
+// The attempt number fences off acknowledgements from an expired lease.
+func (s *Store) ClaimCompletion(ctx context.Context) (Completion, int, error) {
+	var event Completion
+	var attempt int
+	err := s.db.QueryRowContext(ctx, `UPDATE completion_events SET attempt=attempt+1,available_at=now()+interval '30 seconds'
+		WHERE id=(SELECT id FROM completion_events WHERE delivered_at IS NULL AND available_at<=now()
+		ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING id,kind,resource_id,completed_at,succeeded,failed,attempt`).
+		Scan(&event.ID, &event.Type, &event.ResourceID, &event.CompletedAt, &event.Succeeded, &event.Failed, &attempt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Completion{}, 0, ErrQueueEmpty
+	}
+	if err != nil {
+		return Completion{}, 0, err
+	}
+	event.Path = "/v1/runs/" + event.ResourceID
+	if event.Type == "sweep.completed" {
+		event.Path = "/v1/sweeps/" + event.ResourceID
+	}
+	return event, attempt, nil
+}
+
+func (s *Store) FinishDelivery(ctx context.Context, id string, attempt int, delivered bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE completion_events
+		SET delivered_at=CASE WHEN $3 THEN now() END,
+		available_at=now()+make_interval(secs=>least(300, 1 << least(attempt-1,9)))
+		WHERE id=$1 AND attempt=$2 AND delivered_at IS NULL`, id, attempt, delivered)
+	return err
+}

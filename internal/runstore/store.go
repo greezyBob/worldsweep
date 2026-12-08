@@ -44,7 +44,19 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	);
 	ALTER TABLE runs ADD COLUMN IF NOT EXISTS sweep_id uuid REFERENCES sweeps(id),
 		ADD COLUMN IF NOT EXISTS sweep_ordinal integer;
-	CREATE UNIQUE INDEX IF NOT EXISTS runs_sweep_order ON runs(sweep_id,sweep_ordinal) WHERE sweep_id IS NOT NULL`)
+	CREATE UNIQUE INDEX IF NOT EXISTS runs_sweep_order ON runs(sweep_id,sweep_ordinal) WHERE sweep_id IS NOT NULL;
+	CREATE TABLE IF NOT EXISTS completion_events (
+		id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+		kind text NOT NULL,
+		resource_id uuid NOT NULL,
+		completed_at timestamptz NOT NULL DEFAULT now(),
+		succeeded integer NOT NULL, failed integer NOT NULL,
+		attempt integer NOT NULL DEFAULT 0,
+		available_at timestamptz NOT NULL DEFAULT now(),
+		delivered_at timestamptz,
+		UNIQUE(kind,resource_id)
+	);
+	CREATE INDEX IF NOT EXISTS pending_events ON completion_events(available_at,id) WHERE delivered_at IS NULL`)
 	if err != nil {
 		db.Close()
 		return nil, err
