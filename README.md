@@ -29,14 +29,10 @@ sequenceDiagram
     API-->>MCP: Sweep ID and run IDs
     MCP-->>Researcher: Submission accepted
     Worker->>DB: Claim queued runs
-    alt Kubernetes worker
-        Worker->>K8s: Create suspended Jobs labeled with a LocalQueue
-        Kueue->>K8s: Unsuspend Jobs as quota becomes available
-        Note over K8s: Schedule training Pods on GPU nodes
-        Worker->>K8s: Observe Job status and read Pod logs
-    else Local Docker worker
-        Note over Worker: Run one GPU container and collect its output
-    end
+    Worker->>K8s: Create suspended Jobs labeled with a LocalQueue
+    Kueue->>K8s: Unsuspend Jobs as quota becomes available
+    Note over K8s: Schedule training Pods on GPU nodes
+    Worker->>K8s: Observe Job status and read Pod logs
     Worker->>DB: Save outcomes and record completion in the outbox
     opt Webhook configured
         API->>DB: Lease a pending completion event
@@ -46,66 +42,35 @@ sequenceDiagram
     end
 ```
 
-1. **Preview and approve.** Ask the [MCP adapter](cmd/worldsweep-mcp/) to compare FP32 and FP16 at seeds 7, 19, and 42. `preview_sweep` returns six ordered runs and a `submission` object. Preview needs no database and launches nothing. After approval, pass that exact object to `submit_sweep`. Keep its ID on retry; the fingerprint detects changes to the ID or spec, but does not authenticate the caller or prove approval.
-2. **Save the plan.** The [HTTP API](internal/api/) writes the sweep and all its child runs to Postgres in one transaction. The [runstore](internal/runstore/) is the source of truth for queued work, execution state, and results. Reusing the same ID and plan returns the same run IDs; changing a stored plan under the same ID returns `409`.
-3. **Execute.** The [worker](internal/worker/) claims runs independently of the MCP session. Docker holds one local GPU slot per database and processes runs serially. Kubernetes dispatches batches of suspended Jobs and keeps polling; Kueue controls admission and Kubernetes places the Pods. The worker uses a stable container or Job name to resume tracking after a restart.
-4. **Read the outcome.** The worker stores each terminal status and, for a successful run, validation accuracy, training throughput, peak allocated GPU memory, and validation predictions. MCP `get_sweep` returns a compact per-run status and metrics summary. Use `list_sweeps` to find a sweep from a new session, or fetch full results from `GET /v1/runs/{id}`. HTTP sweep history is `GET /v1/sweeps?limit=10` (`limit` accepts 1–50).
+1. **Preview and approve.** Plan an experiment to train the same small image classifier two ways: with standard 32-bit calculations and with mixed precision. The goal is to see whether mixed precision speeds up training or saves GPU memory while keeping accuracy comparable. Review the proposed runs before submitting them.
+
+2. **Save the plan.** The [HTTP API](internal/api/) writes the training run config to Postgres in one transaction.
+
+3. **Execute.** The [worker](internal/worker/) polls the database for new runs and claims them. It creates one Kubernetes Job per run and puts it in a Kueue queue. When GPU quota is available, Kueue lets Kubernetes start the Job.
+
+4. **Store the results.** The [worker](internal/worker/) is also polling kubernetes for finished runs. When a run completed, the worker saves its result or failure in the database.
 
 ### Completion and notification
 
-When a standalone run finishes, the runstore records `run.completed`. When **all** runs in a sweep finish, including any failures, it records one `sweep.completed`. The event and the terminal update are committed together. This table is the **outbox**: results remain available if the receiver is down or no receiver is configured.
+1. **Record completion.** When the worker saves a standalone run’s result or failure, it also records a `run.completed` event. For a sweep, it records one `sweep.completed` event when the last run finishes, even if some runs failed. The result and event are saved together in Postgres. The table that holds these events is called the **outbox**.
+2. **Send the notification.** If `WORLDSWEEP_WEBHOOK_URL` is set on the API, the [webhook dispatcher](internal/webhook/) checks the outbox for pending events and sends them to that URL. Results are already available in the API, even if the receiver is down.
+3. **Confirm or retry.** The receiver replies with a success status (`2xx`) after accepting the notification, and the dispatcher marks it delivered. If delivery fails, the dispatcher tries again with the same `event_id`, so the receiver can recognize a duplicate.
 
-Set `WORLDSWEEP_WEBHOOK_URL` in the API process to start the [dispatcher](internal/webhook/). It leases events, sends an HTTP POST, and marks an event delivered on `2xx`. Failures retry with exponential backoff capped at five minutes; an abandoned lease becomes eligible again after 30 seconds. Delivery is **at least once**, so receivers deduplicate on `event_id`.
+## Run experiments from an agent with MCP
 
-```json
-{
-  "event_id": "2c7bc285-af31-433c-9c13-1f1f631fb484",
-  "type": "sweep.completed",
-  "resource_id": "297a275c-4faa-4822-a5bf-e06bb3b0af87",
-  "completed_at": "2026-12-08T15:04:05Z",
-  "succeeded": 1,
-  "failed": 1,
-  "resource_path": "/v1/sweeps/297a275c-4faa-4822-a5bf-e06bb3b0af87"
-}
-```
-
-The receiver can resolve `resource_path` against the API and fetch each run to build a report. The local [`worldsweep-inbox`](cmd/worldsweep-inbox/) does this and writes one text file per event. Webhook requests are unsigned and the API sends to one configured destination.
+The [MCP adapter](cmd/worldsweep-mcp/) connects an agent to Worldsweep. Describe the experiment in plain language and ask the agent to create a plan and show you the proposed runs. Once you approve the plan, the agent can submit it. You can close the chat while the runs finish and ask the agent for the results later.
 
 ## How Kueue shares the GPU pool
 
+[Vision](deploy/kueue/teams/vision.yaml) and [Language](deploy/kueue/teams/language.yaml) each have their own `gpu` LocalQueue. Both feed the same [`worldsweep-gpu` ClusterQueue](deploy/kueue/shared/gpu-pool.yaml), which gives the teams a shared budget of **two GPUs total**. Each run requests one GPU, so up to two runs can be admitted across both teams.
+
 ```mermaid
 flowchart LR
-    V["Vision LocalQueue<br/>worldsweep-vision/gpu"] --> CQ["ClusterQueue: worldsweep-gpu<br/>2 GPUs · 2 CPUs · 4 GiB"]
+    V["Vision LocalQueue<br/>worldsweep-vision/gpu"] --> CQ["ClusterQueue: worldsweep-gpu<br/>2 GPUs shared"]
     L["Language LocalQueue<br/>worldsweep-language/gpu"] --> CQ
-    CQ --> F["ResourceFlavor: worldsweep-nvidia<br/>worldsweep.dev/gpu-pool=nvidia"]
-    F --> N["Matching Kubernetes GPU nodes"]
 ```
 
-| Object | Current configuration |
-| --- | --- |
-| **LocalQueue** | Each team has a namespaced `gpu` queue with fair-sharing weight `1`: [Vision](deploy/kueue/teams/vision.yaml) and [Language](deploy/kueue/teams/language.yaml). The Job’s `kueue.x-k8s.io/queue-name: gpu` label selects the queue in its own namespace. |
-| **ClusterQueue** | [`worldsweep-gpu`](deploy/kueue/shared/gpu-pool.yaml) admits eligible team namespaces into **one shared quota**. Each run requests one GPU, one CPU, and 2 GiB, so the example admits up to two runs total. `BestEffortFIFO` allows a run that fits to pass one that can’t currently be admitted. |
-| **ResourceFlavor** | `worldsweep-nvidia` selects nodes labeled `worldsweep.dev/gpu-pool=nvidia`. The NVIDIA device plugin supplies the `nvidia.com/gpu` resource. |
-| **Worker access** | A [shared ClusterRole](deploy/kueue/shared/worker-rbac.yaml) bound with a RoleBinding in each team namespace lets its worker check the queue, create and list Jobs, and read Pods and logs. |
-
-The worker creates a **suspended Job**. Kueue creates a corresponding Workload, reserves quota, applies the flavor’s placement constraints, and unsuspends the Job. Kubernetes then schedules the Pod. In the run API and MCP `get_sweep`, `cluster.phase` shows `dispatching`, `waiting_for_admission`, or `admitted`. **Admitted** means quota was reserved; the Pod may still be waiting for a node or pulling its image. Waiting for Kueue quota does not consume the Job’s active deadline.
-
-The ClusterQueue opts into usage-based admission fair sharing. To make it effective, set `admissionFairSharing` in the **Kueue controller configuration** and roll it out; the queue manifests don’t configure the controller. For GPU-based accounting, merge this block into `controller_manager_config.yaml` (or under `managerConfig.structuredOverrides` for the current Helm chart):
-
-```yaml
-admissionFairSharing:
-  usageHalfLifeTime: "24h"
-  usageSamplingInterval: "5m"
-  resourceWeights:
-    nvidia.com/gpu: 1.0
-    cpu: 0.0
-    memory: 0.0
-    pods: 0.0
-```
-
-With equal team weights, a team with lower recent GPU usage is favored when both have work competing for admission. The score tracks reserved resources, not GPU utilization. CPU and memory still count against admission quotas. See [Kueue’s fair-sharing documentation](https://kueue.sigs.k8s.io/docs/concepts/admission_fair_sharing/).
-
-To add a team, copy a manifest in [`deploy/kueue/teams/`](deploy/kueue/teams/), change the namespace in it, and keep the `worldsweep.dev/gpu-queue: worldsweep-gpu` namespace label and `spec.clusterQueue: worldsweep-gpu` queue reference. Apply the file, bind the team worker identity, and start that team’s API and worker with their own database. You only need to edit the shared manifest to change pool capacity or policy.
+Both teams have the same weight. With [GPU fair sharing enabled](#configure-gpu-fair-sharing), Kueue favors the team that has recently held less GPU capacity when both have work waiting.
 
 ## Operational telemetry
 
@@ -225,3 +190,22 @@ Without `-watch`, the local worker processes at most one run and exits. Stopped 
    ```
 
    Keep Jobs and Pods until Worldsweep has collected their terminal results. If a previously observed Job is removed before collection, the worker records a failure instead of launching another attempt.
+
+#### Configure GPU fair sharing
+
+The ClusterQueue opts into usage-based admission fair sharing. Enable GPU-based accounting in the [Kueue controller configuration](https://kueue.sigs.k8s.io/docs/concepts/admission_fair_sharing/) by merging this block into `controller_manager_config.yaml` (or under `managerConfig.structuredOverrides` in Helm) and rolling out the change. CPU and memory still count against admission quotas.
+
+```yaml
+admissionFairSharing:
+  usageHalfLifeTime: "24h"
+  usageSamplingInterval: "5m"
+  resourceWeights:
+    nvidia.com/gpu: 1.0
+    cpu: 0.0
+    memory: 0.0
+        pods: 0.0
+```
+
+#### Add a team
+
+To add a team, copy a manifest in [`deploy/kueue/teams/`](deploy/kueue/teams/), change the namespace, and keep the label and queue reference that point to `worldsweep-gpu`. Apply the file, bind the team’s worker identity, and start its API and worker with a separate database.
