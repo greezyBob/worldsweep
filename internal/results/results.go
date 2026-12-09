@@ -17,6 +17,13 @@ type Metrics struct {
 	PeakBytes  int64   `json:"peak_allocated_gpu_bytes"`
 }
 
+type ClusterStatus struct {
+	Namespace string `json:"namespace"`
+	Queue     string `json:"queue"`
+	Job       string `json:"job"`
+	Phase     string `json:"phase,omitempty"`
+}
+
 type Row struct {
 	ID         string            `json:"id"`
 	Seed       uint32            `json:"seed"`
@@ -24,6 +31,7 @@ type Row struct {
 	Status     string            `json:"status"`
 	Metrics    *Metrics          `json:"metrics,omitempty"`
 	Error      string            `json:"error,omitempty"`
+	Cluster    *ClusterStatus    `json:"cluster,omitempty"`
 }
 
 type Summary struct {
@@ -54,11 +62,12 @@ func (r Reader) get(ctx context.Context, path string, out any) error {
 
 func (r Reader) Run(ctx context.Context, id string) (Row, error) {
 	var run struct {
-		ID     string          `json:"id"`
-		Status string          `json:"status"`
-		Error  string          `json:"error"`
-		Plan   experiment.Plan `json:"plan"`
-		Result *Metrics        `json:"result"`
+		ID      string          `json:"id"`
+		Status  string          `json:"status"`
+		Error   string          `json:"error"`
+		Plan    experiment.Plan `json:"plan"`
+		Result  *Metrics        `json:"result"`
+		Cluster *ClusterStatus  `json:"cluster"`
 	}
 	err := r.get(ctx, "/v1/runs/"+url.PathEscape(id), &run)
 	if err != nil {
@@ -68,7 +77,10 @@ func (r Reader) Run(ctx context.Context, id string) (Row, error) {
 		return Row{}, fmt.Errorf("expected one run in plan %s", id)
 	}
 	spec := run.Plan.Runs[0]
-	return Row{run.ID, spec.Seed, spec.Parameters, run.Status, run.Result, run.Error}, nil
+	return Row{
+		ID: run.ID, Seed: spec.Seed, Parameters: spec.Parameters, Status: run.Status,
+		Metrics: run.Result, Error: run.Error, Cluster: run.Cluster,
+	}, nil
 }
 
 func (r Reader) Sweep(ctx context.Context, id string) (Summary, error) {

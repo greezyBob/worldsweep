@@ -30,7 +30,7 @@ func (s *Store) WithSlot(ctx context.Context, image string, execute func(Record)
 	defer conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(7107632)`)
 	var id string
 	err = conn.QueryRowContext(ctx, `UPDATE runs SET status='running', image=coalesce(image,$1)
-		WHERE id=(SELECT id FROM runs WHERE status IN ('running','queued')
+		WHERE id=(SELECT id FROM runs WHERE status IN ('running','queued') AND cluster_target IS NULL
 		ORDER BY (status='running') DESC, created_at, sweep_ordinal, id LIMIT 1 FOR UPDATE SKIP LOCKED)
 		RETURNING id`, image).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -39,7 +39,7 @@ func (s *Store) WithSlot(ctx context.Context, image string, execute func(Record)
 	if err != nil {
 		return err
 	}
-	record, err := s.Get(ctx, id)
+	record, err := get(ctx, conn, id)
 	if err != nil {
 		return err
 	}
@@ -47,6 +47,10 @@ func (s *Store) WithSlot(ctx context.Context, image string, execute func(Record)
 	if err != nil {
 		return err // Keep running for reconciliation on next invocation.
 	}
+	return finish(ctx, conn, id, result, failure, "")
+}
+
+func finish(ctx context.Context, conn *sql.Conn, id string, result json.RawMessage, failure, uid string) error {
 	status := "succeeded"
 	var payload any
 	if failure != "" {
@@ -60,7 +64,13 @@ func (s *Store) WithSlot(ctx context.Context, image string, execute func(Record)
 	}
 	defer tx.Rollback()
 	var sweep sql.NullString
-	err = tx.QueryRowContext(ctx, `UPDATE runs SET status=$2, result=$3, failure=$4 WHERE id=$1 RETURNING sweep_id`, id, status, payload, failure).Scan(&sweep)
+	// Serialize sibling completions so the last transaction sees all terminal runs.
+	err = tx.QueryRowContext(ctx, `SELECT id FROM sweeps WHERE id=(SELECT sweep_id FROM runs WHERE id=$1) FOR UPDATE`, id).Scan(&sweep)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE runs SET status=$2, result=$3, failure=$4,
+		cluster_job_uid=coalesce(nullif($5,''),cluster_job_uid), cluster_phase=NULL WHERE id=$1`, id, status, payload, failure, uid)
 	if err != nil {
 		return err
 	}

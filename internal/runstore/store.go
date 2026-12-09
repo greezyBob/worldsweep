@@ -21,6 +21,20 @@ type Record struct {
 	Image     string          `json:"image,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
 	Error     string          `json:"error,omitempty"`
+	Cluster   *ClusterRun     `json:"cluster,omitempty"`
+}
+
+type ClusterTarget struct {
+	Context   string `json:"context"`
+	Namespace string `json:"namespace"`
+	Queue     string `json:"queue"`
+}
+
+type ClusterRun struct {
+	ClusterTarget
+	Job   string `json:"job"`
+	UID   string `json:"job_uid,omitempty"`
+	Phase string `json:"phase,omitempty"`
 }
 
 var ErrConflict = errors.New("run ID already belongs to a different plan")
@@ -38,7 +52,10 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	);
 	ALTER TABLE runs ADD COLUMN IF NOT EXISTS image text,
 		ADD COLUMN IF NOT EXISTS result jsonb,
-		ADD COLUMN IF NOT EXISTS failure text;
+		ADD COLUMN IF NOT EXISTS failure text,
+		ADD COLUMN IF NOT EXISTS cluster_target text,
+		ADD COLUMN IF NOT EXISTS cluster_job_uid text,
+		ADD COLUMN IF NOT EXISTS cluster_phase text;
 	CREATE TABLE IF NOT EXISTS sweeps (
 		id uuid PRIMARY KEY, plan jsonb NOT NULL
 	);
@@ -93,15 +110,31 @@ func (s *Store) Put(ctx context.Context, id string, plan experiment.Plan) (Recor
 }
 
 func (s *Store) Get(ctx context.Context, id string) (Record, error) {
+	return get(ctx, s.db, id)
+}
+
+func get(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id string) (Record, error) {
 	var record Record
-	var data []byte
-	var result []byte
-	err := s.db.QueryRowContext(ctx, `SELECT id, status, created_at, plan, coalesce(image,''), result, coalesce(failure,'') FROM runs WHERE id = $1`, id).
-		Scan(&record.ID, &record.Status, &record.CreatedAt, &data, &record.Image, &result, &record.Error)
+	var data, result []byte
+	var target sql.NullString
+	var uid, phase string
+	err := db.QueryRowContext(ctx, `SELECT id, status, created_at, plan, coalesce(image,''), result, coalesce(failure,''),
+		cluster_target, coalesce(cluster_job_uid,''), coalesce(cluster_phase,'') FROM runs WHERE id = $1`, id).
+		Scan(&record.ID, &record.Status, &record.CreatedAt, &data, &record.Image, &result, &record.Error, &target, &uid, &phase)
 	if err != nil {
 		return Record{}, err
 	}
-	err = json.Unmarshal(data, &record.Plan)
+	if err := json.Unmarshal(data, &record.Plan); err != nil {
+		return Record{}, err
+	}
+	if target.Valid {
+		record.Cluster = &ClusterRun{Job: "worldsweep-" + record.ID, UID: uid, Phase: phase}
+		if err := json.Unmarshal([]byte(target.String), &record.Cluster.ClusterTarget); err != nil {
+			return Record{}, err
+		}
+	}
 	record.Result = result
-	return record, err
+	return record, nil
 }

@@ -1,4 +1,4 @@
-package main
+package worker
 
 import (
 	"context"
@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -28,15 +27,15 @@ func docker(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-func runWorker(ctx context.Context, logger *slog.Logger, image string, watch bool) error {
+// RunDocker processes queued runs using the host's Docker GPU slot.
+func RunDocker(ctx context.Context, logger *slog.Logger, databaseURL, image string, watch bool) error {
 	if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(image) {
 		return fmt.Errorf("worker-image must be an immutable local Docker image ID")
 	}
-	url := os.Getenv("WORLDSWEEP_DATABASE_URL")
-	if url == "" {
+	if databaseURL == "" {
 		return fmt.Errorf("worker requires WORLDSWEEP_DATABASE_URL")
 	}
-	store, err := runstore.Open(ctx, url)
+	store, err := runstore.Open(ctx, databaseURL)
 	if err != nil {
 		return err
 	}
@@ -106,11 +105,8 @@ func executeContainer(ctx context.Context, record runstore.Record) (json.RawMess
 	}
 	if found == "" {
 		args := []string{"create", "--name", name, "--network", "none", "--gpus", "device=0",
-			"--entrypoint", "/usr/bin/timeout", record.Image, "--kill-after=5", strconv.Itoa(record.Plan.Spec.TimeoutSeconds),
-			"python", "/smoke/train.py", "--seed", strconv.FormatUint(uint64(record.Plan.Runs[0].Seed), 10)}
-		if record.Plan.Runs[0].Parameters["precision"] == "fp16" {
-			args = append(args, "--precision", "fp16")
-		}
+			"--entrypoint", "/usr/bin/timeout", record.Image, "--kill-after=5", strconv.Itoa(record.Plan.Spec.TimeoutSeconds)}
+		args = append(args, workloadCommand(record)...)
 		_, err = docker(ctx, args...)
 		if err != nil {
 			return nil, "", err
@@ -146,15 +142,7 @@ func executeContainer(ctx context.Context, record runstore.Record) (json.RawMess
 	if err != nil {
 		return nil, "", err
 	}
-	var result struct {
-		Accuracy   *float64 `json:"validation_accuracy"`
-		Throughput float64  `json:"training_images_per_second"`
-		Peak       int64    `json:"peak_allocated_gpu_bytes"`
-		Artifacts  struct {
-			Predictions []int `json:"validation_predictions"`
-		} `json:"artifacts"`
-	}
-	if err := json.Unmarshal(output, &result); err != nil || result.Accuracy == nil || *result.Accuracy < 0 || *result.Accuracy > 1 || result.Throughput <= 0 || result.Peak <= 0 || len(result.Artifacts.Predictions) != 256 {
+	if !validWorkloadResult(output) {
 		return nil, "invalid smoke workload result", nil
 	}
 	return output, "", nil

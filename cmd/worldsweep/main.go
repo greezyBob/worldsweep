@@ -15,16 +15,21 @@ import (
 	"github.com/greezyBob/worldsweep/internal/api"
 	"github.com/greezyBob/worldsweep/internal/runstore"
 	"github.com/greezyBob/worldsweep/internal/webhook"
+	"github.com/greezyBob/worldsweep/internal/worker"
 )
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address")
 	image := flag.String("worker-image", "", "process one queued run using this immutable local image ID, then exit")
+	clusterImage := flag.String("cluster-image", "", "reconcile Kubernetes Jobs using this registry image pinned by digest")
+	kubeContext := flag.String("kube-context", "", "kubeconfig context for the cluster worker (required with -cluster-image)")
+	kubeNamespace := flag.String("kube-namespace", "worldsweep", "namespace for cluster Jobs")
+	kueueQueue := flag.String("kueue-queue", "gpu", "Kueue LocalQueue for cluster Jobs")
 	watch := flag.Bool("watch", false, "keep the worker running to pick up new submissions")
 	flag.Parse()
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if *watch && *image == "" {
-		logger.Error("-watch requires -worker-image")
+	if (*watch && *image == "" && *clusterImage == "") || (*image != "" && *clusterImage != "") {
+		logger.Error("select exactly one of -worker-image or -cluster-image when running a worker")
 		os.Exit(2)
 	}
 	shutdownTelemetry, err := startTelemetry(context.Background())
@@ -33,9 +38,15 @@ func main() {
 		os.Exit(1)
 	}
 	var serveErr error
-	if *image != "" {
+	if *image != "" || *clusterImage != "" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		serveErr = runWorker(ctx, logger, *image, *watch)
+		databaseURL := os.Getenv("WORLDSWEEP_DATABASE_URL")
+		if *clusterImage != "" {
+			target := runstore.ClusterTarget{Context: *kubeContext, Namespace: *kubeNamespace, Queue: *kueueQueue}
+			serveErr = worker.RunKubernetes(ctx, logger, target, databaseURL, *clusterImage, *watch)
+		} else {
+			serveErr = worker.RunDocker(ctx, logger, databaseURL, *image, *watch)
+		}
 		stop()
 	} else {
 		serveErr = serve(*addr, logger)

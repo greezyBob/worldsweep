@@ -4,6 +4,70 @@
 
 Worldsweep is an agent-first scheduler for GPU experiments. The goal is for an agent to turn a research question into a reviewable plan, submit the runs, and deliver the results asynchronously.
 
+## Run on a Kubernetes GPU cluster
+
+Worldsweep stores approved runs in Postgres and submits one suspended Kubernetes `Job` per run. Kueue handles admission against shared GPU, CPU, and memory quota; Kubernetes schedules each admitted Job on a GPU node. The API, MCP approval flow, metrics, and completion webhooks work the same as in local mode.
+
+1. Start with a Kubernetes cluster running NVIDIA drivers and the NVIDIA device plugin (nodes should advertise `nvidia.com/gpu`). Install [Kueue](https://kueue.sigs.k8s.io/docs/getting-started/installation/) with the `batch/job` integration and the `kueue.x-k8s.io/v1beta2` API enabled. The example assumes GPU nodes don't need additional taint tolerations and a CNI that enforces NetworkPolicy.
+2. In your administrator kubeconfig context, label the GPU nodes you want in the resource flavor and apply the shared queue and team manifests:
+
+   ```sh
+   kubectl --context=GPU_CONTEXT label node GPU_NODE worldsweep.dev/gpu-pool=nvidia
+   kubectl --context=GPU_CONTEXT apply -f deploy/kueue/shared/
+   kubectl --context=GPU_CONTEXT apply -f deploy/kueue/teams/
+   ```
+
+   Repeat the label command for each node in the pool. `worldsweep-vision/gpu` and `worldsweep-language/gpu` share the `worldsweep-gpu` `ClusterQueue`. The example admits up to two runs total across both teams, each requesting one GPU, one CPU, and 2 GiB of memory. Set the quota to match your pool in [`deploy/kueue/shared/gpu-pool.yaml`](deploy/kueue/shared/gpu-pool.yaml). Admission reserves quota; a Job can still wait for a matching node. If upgrading from the single-namespace example, let its existing runs finish before applying the new namespace selector.
+
+   Bind the [`worldsweep-worker` ClusterRole](deploy/kueue/shared/worker-rbac.yaml) with a **namespaced RoleBinding** for each team's worker identity:
+
+   ```sh
+   kubectl --context=GPU_CONTEXT -n worldsweep-vision create rolebinding worldsweep-worker --clusterrole=worldsweep-worker --user=VISION_WORKER_IDENTITY
+   kubectl --context=GPU_CONTEXT -n worldsweep-language create rolebinding worldsweep-worker --clusterrole=worldsweep-worker --user=LANGUAGE_WORKER_IDENTITY
+   ```
+
+   Both `LocalQueue`s have weight `1`. The `ClusterQueue` opts into usage-based admission fair sharing. To make it effective, add `admissionFairSharing` to [Kueue's controller configuration](https://kueue.sigs.k8s.io/docs/concepts/admission_fair_sharing/) and roll out that configuration. For GPU-based accounting in this example, merge this block into `controller_manager_config.yaml` (or under `managerConfig.structuredOverrides` when using the current Helm chart):
+
+   ```yaml
+   admissionFairSharing:
+     usageHalfLifeTime: "24h"
+     usageSamplingInterval: "5m"
+     resourceWeights:
+       nvidia.com/gpu: 1.0
+       cpu: 0.0
+       memory: 0.0
+       pods: 0.0
+   ```
+
+3. Prepare the CIFAR-10 subsets as in [the local workload instructions](#execute-one-queued-run), then build and push the Linux image to a registry your GPU nodes can pull from. Use the **registry manifest digest** reported by the push (the local Docker image ID is different).
+
+   ```sh
+   docker build --platform linux/amd64 -t REGISTRY/PROJECT/cifar10-smoke:v1 workloads/cifar10-smoke
+   docker push REGISTRY/PROJECT/cifar10-smoke:v1
+   ```
+
+4. Run an API and worker with a **separate Postgres database per team**. Set `WORLDSWEEP_DATABASE_URL` to that team's database in both processes. Start the API with `go run ./cmd/worldsweep -addr 127.0.0.1:8080`, then start the worker with `kubectl` on its PATH. For Vision:
+
+   ```sh
+   go run ./cmd/worldsweep -cluster-image REGISTRY/PROJECT/cifar10-smoke@sha256:DIGEST -kube-context VISION_WORKER_CONTEXT -kube-namespace worldsweep-vision -kueue-queue gpu -watch
+   ```
+
+   For Language, use its own database, worker context, and `-kube-namespace worldsweep-language`. If both APIs run on the same host, give Language a different listen address, such as `127.0.0.1:8082`, and point each MCP adapter's `WORLDSWEEP_API_URL` at its team's API. Separate databases matter because workers claim from their database's submission queue, which has no per-team routing. Without `-watch`, the worker performs one reconciliation pass and exits. Keep the same context, namespace, and queue settings across restarts to resume existing Jobs.
+
+5. [Submit a sweep](#submit-a-six-run-local-sweep) through its `PUT` example or [use MCP](#control-a-sweep-from-an-mcp-client). The run API and MCP `get_sweep` expose `cluster.job` and `cluster.phase` (`dispatching`, `waiting_for_admission`, or `admitted`) while a run is in progress. `admitted` can include Pod scheduling or image pull time. Time waiting for Kueue quota does not consume the Job's active deadline.
+
+   ```sh
+   kubectl --context=GPU_CONTEXT -n worldsweep-vision get localqueues,workloads,jobs,pods
+   kubectl --context=GPU_CONTEXT get clusterqueue worldsweep-gpu
+   kubectl --context=GPU_CONTEXT -n worldsweep-vision logs job/worldsweep-RUN_ID -c train
+   ```
+
+   Jobs and Pods are retained for result collection and debugging. Delete completed Jobs after Worldsweep shows the terminal result. If a previously observed Job is removed before collection, Worldsweep records a failure instead of launching another attempt.
+
+### Add another team to the shared GPU pool
+
+Copy [`deploy/kueue/teams/vision.yaml`](deploy/kueue/teams/vision.yaml) to a new file under `deploy/kueue/teams/` and replace `worldsweep-vision` with the new namespace everywhere in that file. Keep the namespace label `worldsweep.dev/gpu-queue: worldsweep-gpu` and the `LocalQueue`'s `spec.clusterQueue: worldsweep-gpu`. The queue can still be called `gpu` because the name is scoped to its namespace. Apply the new file, bind the worker identity in that namespace, and run an API and worker for the team's database. The shared `ClusterQueue` manifest only needs to change if you want to change the pool's quota or policy.
+
 ## Local stack: submit, disconnect, read the result
 
 On Windows, use Docker Desktop with WSL 2 and working NVIDIA GPU passthrough, Go 1.26+, Python 3.11+, and PowerShell. Set `WORLDSWEEP_DB_PASSWORD` in the operator terminal (reuse the original password for an existing Postgres volume). With ports 55432, 8080 and 8081 available, run from the repository root:
@@ -40,7 +104,7 @@ Set `OTEL_EXPORTER_OTLP_ENDPOINT` to your collector's OTLP HTTP URL (for example
 
 ### Control a sweep from an MCP client
 
-Build the Go stdio adapter from the repository root: `go build -o ./bin/ ./cmd/worldsweep-mcp`. The included `opencode.json` registers that binary as the project-local `worldsweep` MCP server. Other MCP clients can launch the same binary over stdio. Set `WORLDSWEEP_API_URL` in the adapter environment to use an API other than `http://127.0.0.1:8080`. For submission, start the Postgres-backed API; for execution, start the watching worker as described below.
+Build the Go stdio adapter from the repository root: `go build -o ./bin/ ./cmd/worldsweep-mcp`. The included `opencode.json` registers that binary as the project-local `worldsweep` MCP server. Other MCP clients can launch the same binary over stdio. Set `WORLDSWEEP_API_URL` in the adapter environment to use an API other than `http://127.0.0.1:8080`. For submission, start the Postgres-backed API; for execution, start a [cluster worker](#run-on-a-kubernetes-gpu-cluster) or [local Docker worker](#execute-one-queued-run).
 
 Ask: **“Compare FP32 and FP16 at seed 7 on the small CIFAR-10 workload. Show me the plan first.”** `preview_sweep` returns ordered runs and a `submission` object. After the researcher approves, pass that exact object to `submit_sweep`; retries reuse its ID. The fingerprint detects changes to the ID or reviewed spec. It does not authenticate a caller or constitute human approval. `get_sweep` takes the sweep ID and returns one status/metrics row per run; full artifacts remain available through the HTTP API.
 
@@ -133,9 +197,3 @@ Example payload for a two-run sweep with one failed child:
 ```
 
 A self-hosted integration needs only an HTTP receiver and the base URL of its Worldsweep API. Resolve `resource_path` against that base URL; for a sweep, read `run_ids` and fetch each `/v1/runs/{id}`. The receiver decides where to send the summary (for example, a chat message or a dashboard). The v1 dispatcher uses one destination per API deployment; receivers can forward events to multiple consumers. Webhook requests are currently unsigned, so this first version assumes a trusted receiver connection.
-
-### Cloud comparison (planned)
-
-Run the same small CIFAR-10 training sweep on a local RTX 3070 Ti and a short-lived cloud GPU. Compare validation accuracy, training throughput, and peak allocated GPU memory. Use Go for the API and worker, and PyTorch inside the workload image.
-
-Build order: persist an approved plan, execute one container at a time, capture results and notify the researcher, then validate the same image on a rented GPU. OpenCode will use the same planning and submission contract over MCP. Kubernetes and Kueue can provide shared queue admission once the local execution path works.
