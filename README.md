@@ -55,6 +55,7 @@ The [MCP adapter](cmd/worldsweep-mcp/) connects an agent to Worldsweep. Describe
 
 ## How Kueue shares the GPU pool
 
+
 [Vision](deploy/kueue/teams/vision.yaml) and [Language](deploy/kueue/teams/language.yaml) each have their own `gpu` LocalQueue. Both feed the same [`worldsweep-gpu` ClusterQueue](deploy/kueue/shared/gpu-pool.yaml), which gives the teams a shared budget of **two GPUs total**. Each run requests one GPU, so up to two runs can be admitted across both teams.
 
 ```mermaid
@@ -63,7 +64,26 @@ flowchart LR
     L["Language LocalQueue<br/>worldsweep-language/gpu"] --> CQ
 ```
 
-Both teams have the same weight. With [GPU fair sharing enabled](#configure-gpu-fair-sharing), Kueue favors the team that has recently held less GPU capacity when both have work waiting.
+Both teams have the same weight.
+
+#### Configure GPU fair sharing
+
+The ClusterQueue opts into usage-based admission fair sharing. Enable GPU-based accounting in the [Kueue controller configuration](https://kueue.sigs.k8s.io/docs/concepts/admission_fair_sharing/) by merging this block into `controller_manager_config.yaml` (or under `managerConfig.structuredOverrides` in Helm) and rolling out the change. CPU and memory still count against admission quotas.
+
+```yaml
+admissionFairSharing:
+  usageHalfLifeTime: "24h"
+  usageSamplingInterval: "5m"
+  resourceWeights:
+    nvidia.com/gpu: 1.0
+    cpu: 0.0
+    memory: 0.0
+        pods: 0.0
+```
+
+#### Add a team
+
+To add a team, copy a manifest in [`deploy/kueue/teams/`](deploy/kueue/teams/), change the namespace, and keep the label and queue reference that point to `worldsweep-gpu`. Apply the file, bind the team’s worker identity, and start its API and worker with a separate database.
 
 ## Operational telemetry
 
@@ -100,105 +120,4 @@ Invoke-RestMethod "$api/experiments/preview" -Method Post -ContentType applicati
 $id = [guid]::NewGuid()
 Invoke-RestMethod "$api/sweeps/$id" -Method Put -ContentType application/json -InFile $file
 ```
-
 To submit a standalone run, use `examples/cifar10-smoke.json` and `PUT /v1/runs/{id}`.
-
-### Run locally with Docker
-
-On Windows, use PowerShell, Python 3.11+, and Docker Desktop with WSL 2 and working NVIDIA GPU passthrough. Set `WORLDSWEEP_DB_PASSWORD` (reuse the original password if you already have a Postgres volume). With ports 55432, 8080, and 8081 available, run from the repository root:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/local.ps1
-```
-
-The script starts Postgres, the API, a watching Docker worker, and a local completion receiver. It prepares the CIFAR-10 subsets and builds the workload image. The first dataset download is about 170 MB; use `-Archive C:\path\to\cifar-10-binary.tar.gz` to reuse a download. It builds the MCP adapter if missing; rebuild it after code changes.
-
-Keep the terminal open and submit a sweep from a separate MCP client or [through HTTP](#submit-through-http). You can close the client after you have a sweep ID. The local receiver prints results and writes reports to `.worldsweep/inbox/`, which needs a filesystem with hard-link support such as NTFS. Ctrl+C stops the API, worker, and receiver. `docker compose stop postgres` also stops the database; the volume and reports persist.
-
-<details>
-<summary>Run the local components separately</summary>
-
-Start Postgres and the API with `WORLDSWEEP_DB_PASSWORD` set:
-
-```powershell
-docker compose up -d postgres
-$password = [uri]::EscapeDataString($env:WORLDSWEEP_DB_PASSWORD)
-$env:WORLDSWEEP_DATABASE_URL = "postgres://worldsweep:${password}@127.0.0.1:55432/worldsweep?sslmode=disable"
-go run ./cmd/worldsweep
-```
-
-In a worker terminal with the same `WORLDSWEEP_DATABASE_URL`, prepare the [workload](workloads/cifar10-smoke/). `prepare.py` verifies the archive’s SHA-256 before extracting the training and validation subsets:
-
-```powershell
-$archive = Join-Path $env:TEMP "cifar-10-binary.tar.gz"
-curl.exe -fL "https://www.cs.toronto.edu/~kriz/cifar-10-binary.tar.gz" -o $archive
-python workloads/cifar10-smoke/prepare.py $archive
-docker build -t worldsweep/cifar10-smoke:v1 workloads/cifar10-smoke
-$image = docker image inspect --format '{{.Id}}' worldsweep/cifar10-smoke:v1
-go run ./cmd/worldsweep -worker-image $image -watch
-```
-
-Without `-watch`, the local worker processes at most one run and exits. Stopped containers are available through `docker logs worldsweep-RUN_ID`.
-
-</details>
-
-### Run against a Kubernetes GPU cluster
-
-1. **Prepare the cluster.** Install NVIDIA drivers and the NVIDIA device plugin, and verify that the GPU nodes advertise `nvidia.com/gpu`. Install [Kueue](https://kueue.sigs.k8s.io/docs/getting-started/installation/) with the `batch/job` integration and the `kueue.x-k8s.io/v1beta2` API. The sample assumes no extra GPU-node tolerations and a CNI that enforces NetworkPolicy. Label each GPU node in the pool and apply the manifests as an administrator:
-
-   ```sh
-   kubectl --context=GPU_CONTEXT label node GPU_NODE worldsweep.dev/gpu-pool=nvidia
-   kubectl --context=GPU_CONTEXT apply -f deploy/kueue/shared/
-   kubectl --context=GPU_CONTEXT apply -f deploy/kueue/teams/
-   ```
-
-   If upgrading from the original single-namespace example, drain its runs before changing the namespace selector. Bind the worker identity in each team namespace:
-
-   ```sh
-   kubectl --context=GPU_CONTEXT -n worldsweep-vision create rolebinding worldsweep-worker --clusterrole=worldsweep-worker --user=VISION_WORKER_IDENTITY
-   kubectl --context=GPU_CONTEXT -n worldsweep-language create rolebinding worldsweep-worker --clusterrole=worldsweep-worker --user=LANGUAGE_WORKER_IDENTITY
-   ```
-
-2. **Publish the workload.** Prepare the CIFAR-10 subsets using `prepare.py` as in the local instructions, then push a Linux image to a registry the cluster can pull from. Use the registry manifest digest from the push, not the local Docker image ID.
-
-   ```sh
-   docker build --platform linux/amd64 -t REGISTRY/PROJECT/cifar10-smoke:v1 workloads/cifar10-smoke
-   docker push REGISTRY/PROJECT/cifar10-smoke:v1
-   ```
-
-3. **Start a separate API and worker per team.** Set `WORLDSWEEP_DATABASE_URL` to the team’s database in both processes. Start the API with `go run ./cmd/worldsweep -addr 127.0.0.1:8080`. In a separate terminal with `kubectl` on its PATH, start the Vision worker:
-
-   ```sh
-   go run ./cmd/worldsweep -cluster-image REGISTRY/PROJECT/cifar10-smoke@sha256:DIGEST -kube-context VISION_WORKER_CONTEXT -kube-namespace worldsweep-vision -kueue-queue gpu -watch
-   ```
-
-   Use a separate database and worker context for Language and set `-kube-namespace worldsweep-language`. On the same host, give its API a different listen address such as `127.0.0.1:8082`. Workers currently claim from a database-wide submission queue, so sharing a database would let either worker claim the other team’s jobs. Without `-watch`, a cluster worker performs one reconciliation pass. Keep its context, namespace, and queue stable across restarts.
-
-4. **Submit and inspect.** Point the MCP adapter at the chosen team’s API, or [submit through HTTP](#submit-through-http). Inspect the Workload for quota status, the Pod for scheduling, and the logs for training output:
-
-   ```sh
-   kubectl --context=GPU_CONTEXT -n worldsweep-vision get localqueues,workloads,jobs,pods
-   kubectl --context=GPU_CONTEXT get clusterqueue worldsweep-gpu
-   kubectl --context=GPU_CONTEXT -n worldsweep-vision logs job/worldsweep-RUN_ID -c train
-   ```
-
-   Keep Jobs and Pods until Worldsweep has collected their terminal results. If a previously observed Job is removed before collection, the worker records a failure instead of launching another attempt.
-
-#### Configure GPU fair sharing
-
-The ClusterQueue opts into usage-based admission fair sharing. Enable GPU-based accounting in the [Kueue controller configuration](https://kueue.sigs.k8s.io/docs/concepts/admission_fair_sharing/) by merging this block into `controller_manager_config.yaml` (or under `managerConfig.structuredOverrides` in Helm) and rolling out the change. CPU and memory still count against admission quotas.
-
-```yaml
-admissionFairSharing:
-  usageHalfLifeTime: "24h"
-  usageSamplingInterval: "5m"
-  resourceWeights:
-    nvidia.com/gpu: 1.0
-    cpu: 0.0
-    memory: 0.0
-        pods: 0.0
-```
-
-#### Add a team
-
-To add a team, copy a manifest in [`deploy/kueue/teams/`](deploy/kueue/teams/), change the namespace, and keep the label and queue reference that point to `worldsweep-gpu`. Apply the file, bind the team’s worker identity, and start its API and worker with a separate database.
