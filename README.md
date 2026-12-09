@@ -11,7 +11,6 @@ Worldsweep turns a research question into a reviewable GPU experiment, runs the 
 ```mermaid
 sequenceDiagram
     actor Researcher
-    participant MCP as MCP adapter
     participant API as Worldsweep API
     participant DB as Postgres
     participant Worker
@@ -19,27 +18,21 @@ sequenceDiagram
     participant K8s as Kubernetes
     participant Receiver as Webhook receiver
 
-    Researcher->>MCP: Preview an experiment
-    MCP->>API: POST /v1/experiments/preview
-    API-->>MCP: Expanded plan
-    MCP-->>Researcher: Show plan and wait for approval
-    Researcher->>MCP: Approve
-    MCP->>API: PUT /v1/sweeps/{id}
+    Researcher->>API: Preview an experiment
+    API-->>Researcher: Show the proposed runs
+    Researcher->>API: Approve and submit the sweep
     API->>DB: Save sweep and queued runs together
-    API-->>MCP: Sweep ID and run IDs
-    MCP-->>Researcher: Submission accepted
+    API-->>Researcher: Return sweep ID and run IDs
     Worker->>DB: Claim queued runs
     Worker->>K8s: Create suspended Jobs labeled with a LocalQueue
     Kueue->>K8s: Unsuspend Jobs as quota becomes available
     Note over K8s: Schedule training Pods on GPU nodes
     Worker->>K8s: Observe Job status and read Pod logs
     Worker->>DB: Save outcomes and record completion in the outbox
-    opt Webhook configured
-        API->>DB: Lease a pending completion event
-        API->>Receiver: POST completion event
-        Receiver-->>API: 2xx acknowledgement
-        API->>DB: Mark event delivered
-    end
+    API->>DB: Pick up the completion event
+    API->>Receiver: Send completion notification
+    Receiver-->>API: Confirm receipt
+    API->>DB: Mark event delivered
 ```
 
 1. **Preview and approve.** Plan an experiment to train the same small image classifier two ways: with standard 32-bit calculations and with mixed precision. The goal is to see whether mixed precision speeds up training or saves GPU memory while keeping accuracy comparable. Review the proposed runs before submitting them.
