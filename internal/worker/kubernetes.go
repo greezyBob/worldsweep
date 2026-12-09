@@ -12,6 +12,11 @@ import (
 	"time"
 
 	"github.com/greezyBob/worldsweep/internal/runstore"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -25,10 +30,10 @@ var (
 	dnsLabel       = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
-type kubectl func(input []byte, args ...string) ([]byte, error)
+type kubectl func(ctx context.Context, input []byte, args ...string) ([]byte, error)
 
-func (k kubectl) read(out any, args ...string) error {
-	data, err := k(nil, append(args, "-o", "json")...)
+func (k kubectl) read(ctx context.Context, out any, args ...string) error {
+	data, err := k(ctx, nil, append(args, "-o", "json")...)
 	if err != nil {
 		return err
 	}
@@ -49,22 +54,20 @@ func RunKubernetes(ctx context.Context, logger *slog.Logger, target runstore.Clu
 	if databaseURL == "" {
 		return fmt.Errorf("cluster worker requires WORLDSWEEP_DATABASE_URL")
 	}
-	var kube kubectl = func(input []byte, args ...string) ([]byte, error) {
-		request, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(request, "kubectl", append([]string{
-			"--context=" + target.Context, "--namespace=" + target.Namespace, "--request-timeout=15s",
-		}, args...)...)
-		cmd.Stdin = bytes.NewReader(input)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		output, err := cmd.Output()
-		if err != nil {
-			return nil, fmt.Errorf("kubectl %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
-		}
-		return output, nil
+	tracer := otel.Tracer("worldsweep.worker")
+	meter := otel.Meter("worldsweep.worker")
+	reconcileDuration, err := meter.Float64Histogram("worldsweep.worker.kubernetes.reconcile.duration", metric.WithUnit("s"))
+	if err != nil {
+		return err
 	}
-	if _, err := kube(nil, "get", "localqueues.kueue.x-k8s.io", target.Queue, "-o", "name"); err != nil {
+	commandDuration, err := meter.Float64Histogram("worldsweep.worker.kubernetes.command.duration", metric.WithUnit("s"))
+	if err != nil {
+		return err
+	}
+	kube := instrumentKubectl(tracer, commandDuration, func(ctx context.Context, input []byte, args ...string) ([]byte, error) {
+		return runKubectl(ctx, target, input, args...)
+	})
+	if _, err := kube(ctx, nil, "get", "localqueues.kueue.x-k8s.io", target.Queue, "-o", "name"); err != nil {
 		return fmt.Errorf("check Kueue LocalQueue: %w", err)
 	}
 	store, err := runstore.Open(ctx, databaseURL)
@@ -74,21 +77,30 @@ func RunKubernetes(ctx context.Context, logger *slog.Logger, target runstore.Clu
 	defer store.Close()
 	logger.Info("cluster worker ready", "context", target.Context, "namespace", target.Namespace, "queue", target.Queue)
 	for ctx.Err() == nil {
+		started := time.Now()
+		reconcileCtx, span := tracer.Start(ctx, "worker.kubernetes.reconcile", trace.WithAttributes(
+			attribute.String("k8s.namespace.name", target.Namespace), attribute.String("kueue.localqueue.name", target.Queue)))
 		var jobs map[string]clusterJob
 		var listErr error
 		attemptedList := false
-		err := store.ReconcileCluster(ctx, target, image, func(record runstore.Record) (runstore.ClusterObservation, error) {
+		err := store.ReconcileCluster(reconcileCtx, target, image, func(record runstore.Record) (runstore.ClusterObservation, error) {
 			// List inside the reconciliation lock so a restarted worker can't
 			// mistake a stale snapshot for deletion of a previously seen Job.
 			if !attemptedList {
-				jobs, listErr = listClusterJobs(kube)
+				jobs, listErr = listClusterJobs(reconcileCtx, kube)
 				attemptedList = true
 			}
 			if listErr != nil {
 				return runstore.ClusterObservation{}, listErr
 			}
-			return observeClusterJob(kube, record, jobs[record.Cluster.Job])
+			return observeClusterJob(reconcileCtx, kube, record, jobs[record.Cluster.Job])
 		})
+		outcome := kubernetesOutcome(ctx, err)
+		if outcome == "error" {
+			span.SetStatus(codes.Error, "reconciliation failed")
+		}
+		reconcileDuration.Record(reconcileCtx, time.Since(started).Seconds(), metric.WithAttributes(attribute.String("outcome", outcome)))
+		span.End()
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -105,6 +117,49 @@ func RunKubernetes(ctx context.Context, logger *slog.Logger, target runstore.Clu
 		}
 	}
 	return nil
+}
+
+func runKubectl(ctx context.Context, target runstore.ClusterTarget, input []byte, args ...string) ([]byte, error) {
+	request, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(request, "kubectl", append([]string{
+		"--context=" + target.Context, "--namespace=" + target.Namespace, "--request-timeout=15s",
+	}, args...)...)
+	cmd.Stdin = bytes.NewReader(input)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("kubectl %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return output, nil
+}
+
+func instrumentKubectl(tracer trace.Tracer, duration metric.Float64Histogram, command kubectl) kubectl {
+	return func(ctx context.Context, input []byte, args ...string) ([]byte, error) {
+		operation := attribute.String("kubectl.verb", args[0])
+		started := time.Now()
+		ctx, span := tracer.Start(ctx, "worker.kubernetes.kubectl", trace.WithAttributes(operation))
+		defer span.End()
+		output, err := command(ctx, input, args...)
+		outcome := kubernetesOutcome(ctx, err)
+		if outcome == "error" {
+			span.SetStatus(codes.Error, "kubectl command failed")
+		}
+		duration.Record(ctx, time.Since(started).Seconds(), metric.WithAttributes(operation, attribute.String("outcome", outcome)))
+		return output, err
+	}
+}
+
+func kubernetesOutcome(ctx context.Context, err error) string {
+	switch {
+	case err == nil:
+		return "succeeded"
+	case ctx.Err() != nil:
+		return "canceled"
+	default:
+		return "error"
+	}
 }
 
 type clusterJob struct {
@@ -126,9 +181,9 @@ type clusterJob struct {
 	}
 }
 
-func listClusterJobs(kube kubectl) (map[string]clusterJob, error) {
+func listClusterJobs(ctx context.Context, kube kubectl) (map[string]clusterJob, error) {
 	var list struct{ Items []clusterJob }
-	if err := kube.read(&list, "get", "jobs", "-l", managedBy+"=worldsweep"); err != nil {
+	if err := kube.read(ctx, &list, "get", "jobs", "-l", managedBy+"=worldsweep"); err != nil {
 		return nil, err
 	}
 	jobs := make(map[string]clusterJob, len(list.Items))
@@ -173,7 +228,7 @@ func newClusterJob(record runstore.Record) ([]byte, error) {
 	})
 }
 
-func observeClusterJob(kube kubectl, record runstore.Record, job clusterJob) (runstore.ClusterObservation, error) {
+func observeClusterJob(ctx context.Context, kube kubectl, record runstore.Record, job clusterJob) (runstore.ClusterObservation, error) {
 	state := runstore.ClusterObservation{UID: record.Cluster.UID}
 	if state.UID != "" && state.UID != job.Metadata.UID {
 		state.Failure = "Kubernetes Job was removed or replaced before results were collected"
@@ -184,7 +239,7 @@ func observeClusterJob(kube kubectl, record runstore.Record, job clusterJob) (ru
 		if err != nil {
 			return state, err
 		}
-		output, err := kube(manifest, "create", "-f", "-", "-o", "json")
+		output, err := kube(ctx, manifest, "create", "-f", "-", "-o", "json")
 		if err != nil {
 			return state, err
 		}
@@ -208,7 +263,7 @@ func observeClusterJob(kube kubectl, record runstore.Record, job clusterJob) (ru
 			state.Failure = strings.TrimSpace("Kubernetes Job failed: " + condition.Reason + " " + condition.Message)
 			return state, nil
 		case "Complete":
-			return collectClusterResult(kube, state)
+			return collectClusterResult(ctx, kube, state)
 		}
 	}
 	state.Phase = "admitted"
@@ -218,11 +273,11 @@ func observeClusterJob(kube kubectl, record runstore.Record, job clusterJob) (ru
 	return state, nil
 }
 
-func collectClusterResult(kube kubectl, state runstore.ClusterObservation) (runstore.ClusterObservation, error) {
+func collectClusterResult(ctx context.Context, kube kubectl, state runstore.ClusterObservation) (runstore.ClusterObservation, error) {
 	var pods struct {
 		Items []struct{ Metadata struct{ Name string } }
 	}
-	if err := kube.read(&pods, "get", "pods", "-l", "batch.kubernetes.io/controller-uid="+state.UID,
+	if err := kube.read(ctx, &pods, "get", "pods", "-l", "batch.kubernetes.io/controller-uid="+state.UID,
 		"--field-selector=status.phase=Succeeded"); err != nil {
 		return state, err
 	}
@@ -230,7 +285,7 @@ func collectClusterResult(kube kubectl, state runstore.ClusterObservation) (runs
 		state.Failure = "expected one succeeded Pod for completed Kubernetes Job"
 		return state, nil
 	}
-	logs, err := kube(nil, "logs", "pod/"+pods.Items[0].Metadata.Name, "-c", "train")
+	logs, err := kube(ctx, nil, "logs", "pod/"+pods.Items[0].Metadata.Name, "-c", "train")
 	if err != nil {
 		return state, err
 	}

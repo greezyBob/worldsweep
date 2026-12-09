@@ -15,6 +15,10 @@ import (
 	"github.com/greezyBob/worldsweep/internal/runstore"
 	"github.com/greezyBob/worldsweep/internal/submission"
 	"github.com/greezyBob/worldsweep/internal/webhook"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 func TestSweepCompletionRetriesWithoutExecutingAgain(t *testing.T) {
@@ -46,6 +50,7 @@ func TestSweepCompletionRetriesWithoutExecutingAgain(t *testing.T) {
 	}
 	// Simulate a receiver that got the first POST but could not acknowledge it.
 	requests := make(chan runstore.Completion, 4)
+	readingBacklog := make(chan struct{})
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var event runstore.Completion
@@ -54,13 +59,27 @@ func TestSweepCompletionRetriesWithoutExecutingAgain(t *testing.T) {
 		}
 		calls++
 		if calls == 1 {
+			requests <- event
+			select {
+			case <-readingBacklog:
+			case <-r.Context().Done():
+				return
+			}
 			w.WriteHeader(503)
 		} else {
 			w.WriteHeader(204)
+			requests <- event
 		}
-		requests <- event
 	}))
 	defer server.Close()
+	reader := sdkmetric.NewManualReader()
+	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	previousMeter := otel.GetMeterProvider()
+	otel.SetMeterProvider(meter)
+	defer func() {
+		otel.SetMeterProvider(previousMeter)
+		meter.Shutdown(context.Background())
+	}()
 	dispatcher, err := webhook.New(store, server.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +97,11 @@ func TestSweepCompletionRetriesWithoutExecutingAgain(t *testing.T) {
 			}
 			if i == 0 {
 				first = event
+				pending := readOutboxMetric(t, reader, "worldsweep.outbox.pending").(metricdata.Gauge[int64])
+				if len(pending.DataPoints) != 1 || pending.DataPoints[0].Value != 1 {
+					t.Fatalf("in-flight event must remain pending: %+v", pending)
+				}
+				close(readingBacklog)
 			} else if event != first {
 				t.Fatalf("event changed on retry: %+v", event)
 			}
@@ -85,4 +109,28 @@ func TestSweepCompletionRetriesWithoutExecutingAgain(t *testing.T) {
 			t.Fatal("timed out waiting for webhook")
 		}
 	}
+	attempts := readOutboxMetric(t, reader, "worldsweep.outbox.delivery.attempts").(metricdata.Sum[int64])
+	for _, point := range attempts.DataPoints {
+		if outcome, ok := point.Attributes.Value(attribute.Key("outcome")); ok && outcome.AsString() == "retry" && point.Value == 1 {
+			return
+		}
+	}
+	t.Fatalf("expected a recorded retry attempt: %+v", attempts)
+}
+
+func readOutboxMetric(t *testing.T, reader *sdkmetric.ManualReader, name string) metricdata.Aggregation {
+	t.Helper()
+	var data metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &data); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range data.ScopeMetrics {
+		for _, metric := range scope.Metrics {
+			if metric.Name == name {
+				return metric.Data
+			}
+		}
+	}
+	t.Fatalf("missing metric %s", name)
+	return nil
 }

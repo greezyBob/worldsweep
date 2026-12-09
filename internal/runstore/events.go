@@ -17,6 +17,14 @@ type Completion struct {
 	Path        string    `json:"resource_path"`
 }
 
+// CompletionBacklog includes every undelivered event, even during a lease or retry delay.
+func (s *Store) CompletionBacklog(ctx context.Context) (pending int64, oldestAgeSeconds float64, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT count(*),
+		greatest(0, extract(epoch FROM (now() - min(completed_at))))::double precision
+		FROM completion_events WHERE delivered_at IS NULL`).Scan(&pending, &oldestAgeSeconds)
+	return pending, oldestAgeSeconds, err
+}
+
 // ClaimCompletion leases an event longer than the dispatcher's HTTP timeout.
 // The attempt number fences off acknowledgements from an expired lease.
 func (s *Store) ClaimCompletion(ctx context.Context) (Completion, int, error) {

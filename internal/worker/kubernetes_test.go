@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,9 +11,16 @@ import (
 
 	"github.com/greezyBob/worldsweep/internal/experiment"
 	"github.com/greezyBob/worldsweep/internal/runstore"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestClusterJobLifecycle(t *testing.T) {
+	ctx := t.Context()
 	record := runstore.Record{
 		ID:    "acef78e9-7f25-4987-bf34-69371f222dee",
 		Image: "registry.example/cifar@sha256:" + strings.Repeat("a", 64),
@@ -23,7 +32,7 @@ func TestClusterJobLifecycle(t *testing.T) {
 	}
 	record.Cluster.Job = "worldsweep-" + record.ID
 	var job clusterJob
-	create := func(input []byte, args ...string) ([]byte, error) {
+	create := func(_ context.Context, input []byte, args ...string) ([]byte, error) {
 		if !slices.Equal(args, []string{"create", "-f", "-", "-o", "json"}) {
 			t.Fatalf("unexpected kubectl command: %v", args)
 		}
@@ -60,14 +69,14 @@ func TestClusterJobLifecycle(t *testing.T) {
 		job.Metadata.UID = "job-uid"
 		return json.Marshal(job)
 	}
-	state, err := observeClusterJob(create, record, clusterJob{})
+	state, err := observeClusterJob(ctx, create, record, clusterJob{})
 	if err != nil || state.UID != "job-uid" || state.Phase != "waiting_for_admission" {
 		t.Fatalf("wanted suspended Job, got %+v, %v", state, err)
 	}
 	record.Cluster.UID = state.UID
 
 	job.Spec.Suspend = false
-	state, err = observeClusterJob(nil, record, job)
+	state, err = observeClusterJob(ctx, nil, record, job)
 	if err != nil || state.Phase != "admitted" {
 		t.Fatalf("wanted admitted Job, got %+v, %v", state, err)
 	}
@@ -76,7 +85,7 @@ func TestClusterJobLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := fmt.Sprintf(`{"validation_accuracy":0.5,"training_images_per_second":10,"peak_allocated_gpu_bytes":100,"artifacts":{"validation_predictions":[%s0]}}`, strings.Repeat("0,", 255))
-	collect := func(_ []byte, args ...string) ([]byte, error) {
+	collect := func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
 		switch {
 		case slices.Equal(args, []string{"get", "pods", "-l", "batch.kubernetes.io/controller-uid=job-uid", "--field-selector=status.phase=Succeeded", "-o", "json"}):
 			return []byte(`{"items":[{"metadata":{"name":"training-pod"}}]}`), nil
@@ -87,13 +96,59 @@ func TestClusterJobLifecycle(t *testing.T) {
 			return nil, nil
 		}
 	}
-	state, err = observeClusterJob(collect, record, job)
+	state, err = observeClusterJob(ctx, collect, record, job)
 	if err != nil || string(state.Result) != result || state.Failure != "" {
 		t.Fatalf("wanted training result, got %+v, %v", state, err)
 	}
 
-	state, err = observeClusterJob(nil, record, clusterJob{})
+	state, err = observeClusterJob(ctx, nil, record, clusterJob{})
 	if err != nil || state.Failure == "" || state.UID != "job-uid" {
 		t.Fatalf("wanted missing Job failure without recreating it, got %+v, %v", state, err)
 	}
+}
+
+func TestKubectlFailureEmitsChildSpanAndDuration(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { meter.Shutdown(context.Background()) })
+	duration, err := meter.Meter("worldsweep.worker").Float64Histogram("worldsweep.worker.kubernetes.command.duration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	t.Cleanup(func() { provider.Shutdown(context.Background()) })
+	tracer := provider.Tracer("worldsweep.worker")
+	ctx, parent := tracer.Start(t.Context(), "reconcile")
+	defer parent.End()
+	unavailable := errors.New("cluster unavailable")
+	command := instrumentKubectl(tracer, duration, func(context.Context, []byte, ...string) ([]byte, error) {
+		return nil, unavailable
+	})
+	if _, err := command(ctx, nil, "get", "jobs"); !errors.Is(err, unavailable) {
+		t.Fatalf("command error changed: %v", err)
+	}
+	spans := recorder.Ended()
+	if len(spans) != 1 || spans[0].Name() != "worker.kubernetes.kubectl" ||
+		spans[0].Parent().SpanID() != parent.SpanContext().SpanID() || spans[0].Status().Code != codes.Error {
+		t.Fatalf("expected failed command span under reconciliation, got %v", spans)
+	}
+	var data metricdata.ResourceMetrics
+	if err := reader.Collect(ctx, &data); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range data.ScopeMetrics {
+		for _, measurement := range scope.Metrics {
+			if measurement.Name != "worldsweep.worker.kubernetes.command.duration" {
+				continue
+			}
+			points := measurement.Data.(metricdata.Histogram[float64]).DataPoints
+			want := attribute.NewSet(attribute.String("kubectl.verb", "get"), attribute.String("outcome", "error"))
+			if len(points) == 1 && points[0].Count == 1 && points[0].Attributes.Equals(&want) {
+				return
+			}
+			t.Fatalf("unexpected command duration: %+v", points)
+		}
+	}
+	t.Fatal("missing command duration")
 }
