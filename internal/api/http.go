@@ -8,6 +8,7 @@ import (
 
 	"github.com/greezyBob/worldsweep/internal/experiment"
 	"github.com/greezyBob/worldsweep/internal/runstore"
+	"github.com/greezyBob/worldsweep/internal/simulation"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
@@ -22,6 +23,18 @@ func WithRuns(store *runstore.Store) http.Handler {
 	})
 	mux.Handle("POST /v1/experiments/preview", otelhttp.NewHandler(http.HandlerFunc(preview), "POST /v1/experiments/preview"))
 	mux.HandleFunc("GET /v1/workloads", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, experiment.Catalog()) })
+	mux.HandleFunc("POST /v1/simulations", func(w http.ResponseWriter, r *http.Request) {
+		var scenario simulation.Scenario
+		if !readJSON(w, r, &scenario) {
+			return
+		}
+		results, err := simulation.Compare(scenario)
+		if err != nil {
+			writeJSON(w, 422, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, results)
+	})
 	if store != nil {
 		registerRuns(mux, store)
 		dashboard(mux)
@@ -47,14 +60,19 @@ func preview(w http.ResponseWriter, r *http.Request) {
 }
 
 func readSpec(w http.ResponseWriter, r *http.Request) (experiment.Spec, bool) {
+	var spec experiment.Spec
+	ok := readJSON(w, r, &spec)
+	return spec, ok
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, out any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 
-	var spec experiment.Spec
-	if err := decoder.Decode(&spec); err != nil {
+	if err := decoder.Decode(out); err != nil {
 		writeDecodeError(w, err)
-		return experiment.Spec{}, false
+		return false
 	}
 	var extra json.RawMessage
 	if err := decoder.Decode(&extra); err != io.EOF {
@@ -62,10 +80,10 @@ func readSpec(w http.ResponseWriter, r *http.Request) (experiment.Spec, bool) {
 			err = errors.New("expected a single JSON object")
 		}
 		writeDecodeError(w, err)
-		return experiment.Spec{}, false
+		return false
 	}
 
-	return spec, true
+	return true
 }
 
 func writeDecodeError(w http.ResponseWriter, err error) {

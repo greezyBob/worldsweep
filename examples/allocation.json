@@ -1,0 +1,12 @@
+{
+  "pools": [{ "model": "A100", "count": 2, "hourly_cents": 300 }],
+  "teams": [
+    { "name": "Vision", "quota": 1 },
+    { "name": "Language", "quota": 1 }
+  ],
+  "jobs": [
+    { "team": "Vision", "arrival": 0, "duration": 60, "checkpoint": true },
+    { "team": "Vision", "arrival": 0, "duration": 60, "checkpoint": true },
+    { "team": "Language", "arrival": 10, "duration": 10, "priority": 3 }
+  ]
+}

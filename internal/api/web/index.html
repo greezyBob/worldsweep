@@ -6,7 +6,9 @@
     <link id="favicon" rel="icon" href="/icons/parallax.svg" />
     <title>Worldsweep · Experiments</title>
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/compute.css" />
     <script defer src="/app.js"></script>
+    <script defer src="/compute.js"></script>
   </head>
   <body>
     <header>
@@ -19,7 +21,9 @@
         >
           <img src="/icons/parallax.svg" id="symbol" alt="" />Worldsweep
         </button>
-        <span class="workspace">Experiment lab</span>
+        <div class="views">
+          <a href="#/experiments">Experiments</a><a href="#/compute">Compute</a>
+        </div>
         <span id="connection" role="status">Connecting</span>
         <button
           id="themeButton"
@@ -48,7 +52,7 @@
         </button>
       </div>
     </header>
-    <div class="shell">
+    <div class="shell" id="experiments">
       <aside id="side">
         <div class="row">
           <h2>Experiments</h2>
@@ -86,6 +90,173 @@
       <main>
         <p id="error" role="alert"></p>
         <section id="content"></section>
+      </main>
+    </div>
+    <div class="shell" id="compute" hidden>
+      <aside>
+        <form id="scenario">
+          <div class="row">
+            <h2>Scenario</h2>
+            <button id="reset" class="link" type="reset">Reset</button
+            ><button type="button" id="toggleScenario" aria-expanded="false">
+              Edit scenario
+            </button>
+          </div>
+          <fieldset>
+            <legend>Virtual GPU pools</legend>
+            <div class="pool fields">
+              <small>Model</small><small>GPUs</small><small>$/GPU·h</small>
+            </div>
+            <div id="poolFields"></div>
+            <button type="button" class="link" id="expand">
+              ＋ Add 4 A100s
+            </button>
+          </fieldset>
+          <fieldset>
+            <legend>Team quotas</legend>
+            <div id="quotas"></div>
+            <button type="button" class="link" id="balance">
+              Split capacity evenly
+            </button>
+          </fieldset>
+          <fieldset>
+            <legend>Workload</legend>
+            <label
+              >Traffic<select name="traffic">
+                <option value="burst">Vision burst</option>
+                <option value="balanced">Balanced</option>
+                <option value="urgent">Urgent arrivals</option>
+              </select></label
+            >
+            <label
+              >Jobs<input
+                name="jobs"
+                type="number"
+                min="3"
+                max="256"
+                required
+                value="48"
+            /></label>
+            <label
+              >Seed<input
+                name="seed"
+                type="number"
+                min="1"
+                max="999999"
+                required
+                value="42"
+            /></label>
+            <label
+              >Budget ($)<input
+                name="budget"
+                type="number"
+                min="0.01"
+                step=".01"
+                max="1000000"
+                placeholder="No cap"
+            /></label>
+            <label
+              ><input name="checkpoint" type="checkbox" checked />Enable
+              checkpoints</label
+            >
+            <label
+              ><input name="failure" type="checkbox" />Take H100-01
+              offline</label
+            >
+            <small>Simulated outage from minute 20 to 50.</small>
+          </fieldset>
+          <p id="simError" role="alert"></p>
+          <button class="primary" type="submit" id="simulate">
+            Compare policies →
+          </button>
+          <small id="draft" role="status"></small>
+        </form>
+      </aside>
+      <main>
+        <div class="row">
+          <span class="eyebrow">Allocation simulator</span>
+          <button type="button" id="downloadSim" disabled>
+            Export simulation ↓
+          </button>
+        </div>
+        <h1>GPU allocation</h1>
+        <p class="muted">
+          Virtual hardware and synthetic jobs. No live cluster access or
+          charges.
+        </p>
+        <div id="policies" aria-label="Scheduling policy"></div>
+        <div id="replay" hidden>
+          <p id="explain"></p>
+          <section class="card clock">
+            <div class="row">
+              <strong>Virtual time</strong
+              ><output id="timestamp" for="position"></output>
+            </div>
+            <div class="transport">
+              <button id="play">▶ Play</button
+              ><input
+                id="position"
+                type="range"
+                min="0"
+                step="1"
+                aria-label="Virtual minute"
+              />
+              <button id="nextEvent">Next event →</button>
+            </div>
+            <div id="counters"></div>
+          </section>
+          <div class="computeGrid">
+            <section class="card topology">
+              <div class="row">
+                <h2>GPU orbits</h2>
+                <small id="mapKey"></small>
+              </div>
+              <div id="orbit"></div>
+              <output id="inspect" aria-live="polite"></output>
+            </section>
+            <section class="card allocation">
+              <h2>Team allocation</h2>
+              <div id="shares"></div>
+              <small
+                >Active GPUs / nominal quota. The dotted marker shows the quota
+                for each team.</small
+              >
+            </section>
+          </div>
+          <section class="card">
+            <div class="row">
+              <h2>Job queue</h2>
+              <select id="jobFilter" aria-label="Filter jobs">
+                <option value="">All jobs</option>
+                <option>Waiting</option>
+                <option>Running</option>
+                <option>Complete</option>
+                <option>Upcoming</option>
+                <option>Stopped</option>
+              </select>
+            </div>
+            <div id="jobList" class="scroll"></div>
+          </section>
+          <details class="card">
+            <summary>How the simulation works</summary>
+            <p>
+              Each job requests one compatible GPU. Flexible jobs prefer the
+              lowest hourly rate. Durations are fixed across models. Teams under
+              quota go first, followed by higher priority, fewer GPU minutes per
+              quota unit, then arrival order.
+            </p>
+            <p>
+              Checkpoints preserve progress with zero overhead. An outage
+              restarts unprotected work from scratch. Costs include occupied
+              minutes only. The budget stops the whole replay before the next
+              unaffordable minute. Average wait counts first starts only.
+            </p>
+            <p>
+              This is a simplified scheduling model. It does not reproduce
+              Kueue’s internal algorithms or predict hardware performance.
+            </p>
+          </details>
+        </div>
       </main>
     </div>
     <dialog id="identity">

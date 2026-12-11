@@ -9,7 +9,7 @@ import (
 var assets embed.FS
 
 func dashboard(mux *http.ServeMux) {
-	for _, file := range []string{"index.html", "app.js", "style.css", "orbit.jpg", "icons/parallax.svg", "icons/branches.svg", "icons/superposition.svg", "icons/horizon.svg"} {
+	for _, file := range []string{"index.html", "app.js", "compute.js", "compute.css", "style.css", "orbit.jpg", "icons/parallax.svg", "icons/branches.svg", "icons/superposition.svg", "icons/horizon.svg"} {
 		path := "/" + file
 		if file == "index.html" {
 			path = "/{$}"

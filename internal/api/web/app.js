@@ -429,6 +429,7 @@ $("submit").onclick = action(async () => {
   try {
     const out = await api("sweeps/" + approved.id, "PUT", approved.spec);
     $("editor").close();
+    if (location.hash === "#/compute") location.hash = "#/experiments";
     await load(out.id);
   } finally {
     $("submit").disabled = false;

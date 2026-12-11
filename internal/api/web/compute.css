@@ -1,0 +1,443 @@
+.shell[hidden],
+#replay[hidden] {
+  display: none;
+}
+.views {
+  display: flex;
+  gap: 22px;
+  height: 100%;
+  margin-left: 24px;
+}
+.views a {
+  display: grid;
+  place-items: center;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-weight: 500;
+}
+.views a[aria-current="true"],
+.views a:hover {
+  color: var(--accent);
+  border-color: currentColor;
+}
+#compute aside {
+  padding: 24px;
+  display: block;
+}
+#scenario fieldset {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 22px 0 0;
+  padding: 9px 0 0;
+  min-width: 0;
+}
+#scenario legend {
+  font-size: 12px;
+  letter-spacing: 0.6px;
+  color: var(--accent);
+  padding-right: 10px;
+  text-transform: uppercase;
+}
+#scenario label,
+.pool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 13px;
+  justify-content: space-between;
+}
+.pool.fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.12fr;
+}
+#scenario input,
+#scenario select,
+#jobFilter {
+  font-size: 13px;
+  padding: 7px;
+  border-radius: 7px;
+  margin: 0;
+  min-width: 0;
+}
+#scenario input[type="number"] {
+  max-width: 80px;
+}
+.pool input {
+  width: 100%;
+}
+#scenario label:has(input[type="checkbox"]) {
+  justify-content: start;
+  cursor: pointer;
+}
+#scenario input,
+#position {
+  accent-color: var(--accent);
+}
+#scenario .link {
+  font-size: 12px;
+}
+#simulate {
+  margin-top: 15px;
+  width: 100%;
+}
+#draft {
+  display: block;
+  margin-top: 8px;
+}
+#policies {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin: 22px 0 12px;
+}
+#policies button {
+  flex-direction: column;
+  align-items: start;
+  text-align: left;
+  padding: 16px 19px;
+  gap: 3px;
+  position: relative;
+  overflow: hidden;
+  background: var(--panel);
+}
+#policies button[aria-pressed="true"] {
+  background: linear-gradient(130deg, var(--tint), var(--panel));
+  border-color: var(--accent);
+}
+#policies button[aria-pressed="true"] strong {
+  color: var(--accent);
+}
+#policies b {
+  font-size: 26px;
+  font-weight: 550;
+  letter-spacing: -1px;
+}
+#explain {
+  font-size: 13px;
+  color: var(--muted);
+}
+#compute .card {
+  padding: 20px;
+}
+#timestamp {
+  font: 13px var(--mono);
+  color: var(--accent);
+}
+.transport {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  margin: 12px 0 16px;
+}
+.transport button {
+  white-space: nowrap;
+  padding: 7px 12px;
+  font-size: 13px;
+}
+#position {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  cursor: pointer;
+}
+#counters {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+#counters div {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+#counters b {
+  font-size: 18px;
+  font-weight: 550;
+}
+.computeGrid {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 16px;
+}
+.topology {
+  position: relative;
+  isolation: isolate;
+}
+.topology:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(var(--panel), transparent 40%, var(--panel)),
+    url(/orbit.jpg) left center/auto 160%;
+  filter: hue-rotate(var(--hue));
+  opacity: 0.34;
+  z-index: -1;
+}
+#orbit {
+  position: relative;
+  width: min(100%, 310px);
+  margin: 5px auto;
+  aspect-ratio: 1;
+}
+.ring,
+.node,
+#orbit strong {
+  position: absolute;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  left: 50%;
+  top: 50%;
+}
+.ring {
+  border: 1px solid var(--stroke);
+  box-shadow:
+    0 0 18px #b995ff12,
+    inset 0 0 22px #b995ff12;
+}
+#orbit strong {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 23px;
+  line-height: 1;
+  gap: 3px;
+  font-weight: 550;
+  width: 30%;
+  background: radial-gradient(
+    circle at 60% 60%,
+    #060613 45%,
+    var(--tint) 68%,
+    var(--accent)
+  );
+  box-shadow:
+    0 0 30px var(--stroke),
+    -1px -1px 1px var(--accent);
+}
+.node {
+  padding: 0;
+  border: none;
+  background: radial-gradient(
+    circle at 28% 17%,
+    white,
+    var(--tone) 22%,
+    color-mix(in srgb, var(--tone), #02040b 75%) 75%
+  );
+  box-shadow:
+    0 0 14px color-mix(in srgb, var(--tone) 45%, transparent),
+    inset 0 0 2px var(--tone);
+}
+.node:is(:hover, [aria-pressed="true"], :focus-visible) {
+  outline: 1px solid var(--tone);
+  outline-offset: 4px;
+  z-index: 1;
+}
+#inspect {
+  display: block;
+  font: 12px/1.5 var(--mono);
+  color: var(--muted);
+  text-align: center;
+}
+#shares {
+  margin: 20px 0;
+}
+.team {
+  margin-bottom: 21px;
+}
+.team .dot {
+  background: var(--tone);
+  margin-right: 5px;
+}
+.capacity {
+  background: var(--line);
+  position: relative;
+  border-radius: 5px;
+  margin: 10px 0;
+  height: 8px;
+}
+.capacity i {
+  background: var(--tone);
+}
+.capacity span {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  border-right: 1px dashed #fff;
+}
+#jobList {
+  max-height: 365px;
+}
+#compute summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+#compute details p {
+  margin-top: 12px;
+  color: var(--muted);
+}
+@media (max-width: 1080px) {
+  .views {
+    gap: 12px;
+    margin-left: 8px;
+  }
+  #connection {
+    font-size: 0;
+    margin-right: 0;
+  }
+  #policies button {
+    padding: 12px;
+  }
+}
+#create[hidden] {
+  display: none;
+}
+@media (max-width: 950px) {
+  #compute
+    aside:has(#scenario:not(.expanded))
+    #scenario
+    > :not(.row):not(#simError):not(#draft) {
+    display: none;
+  }
+  #compute aside:has(#scenario:not(.expanded)) #scenario .row #reset {
+    display: none;
+  }
+
+  #scenario {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+  }
+  #scenario > .row,
+  #simError,
+  #draft {
+    grid-column: 1/-1;
+  }
+  #scenario fieldset {
+    margin: 0;
+  }
+  #simulate {
+    grid-column: 1/-1;
+    margin: 0;
+  }
+  #draft:empty,
+  #simError:empty {
+    display: none;
+  }
+  #compute aside {
+    padding: 16px var(--pad);
+  }
+}
+@media (max-width: 840px) {
+  .bar {
+    flex-wrap: wrap;
+    height: auto;
+    padding-top: 10px;
+    gap: 8px;
+  }
+  .views {
+    order: 5;
+    width: 100%;
+    height: 38px;
+    gap: 24px;
+    margin-left: 0;
+  }
+  #connection {
+    display: none;
+  }
+  #themeButton {
+    margin-left: auto;
+  }
+  #scenario {
+    grid-template-columns: 1fr 1fr;
+  }
+  #scenario fieldset:last-of-type {
+    grid-column: 1/-1;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 12px;
+  }
+  #compute .card {
+    padding: 16px;
+  }
+  #counters div {
+    flex-direction: column;
+    gap: 3px;
+  }
+}
+@media (max-width: 650px) {
+  #compute aside {
+    height: auto;
+  }
+  #scenario {
+    display: block;
+  }
+  #scenario fieldset:last-of-type {
+    display: block;
+  }
+  #scenario fieldset {
+    margin-top: 14px;
+  }
+  #simulate {
+    margin-top: 12px;
+  }
+  #policies {
+    grid-template-columns: 1fr;
+    gap: 6px;
+    margin: 14px 0;
+  }
+  #policies button {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px 8px;
+    align-items: center;
+    padding: 10px;
+  }
+  #policies b {
+    font-size: 17px;
+    justify-self: end;
+  }
+  #policies small {
+    font-size: 11px;
+  }
+  #policies small:last-child {
+    justify-self: end;
+  }
+  .computeGrid {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  #compute .eyebrow {
+    font-size: 10px;
+  }
+  #downloadSim {
+    font-size: 12px;
+    padding: 6px;
+  }
+  .transport {
+    gap: 8px;
+  }
+  .transport button {
+    padding: 6px;
+    font-size: 12px;
+  }
+  #counters {
+    gap: 4px;
+  }
+  #counters b {
+    font-size: 15px;
+  }
+  #counters small {
+    font-size: 11px;
+  }
+}
+@media (min-width: 951px) {
+  #toggleScenario {
+    display: none;
+  }
+}

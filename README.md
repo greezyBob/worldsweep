@@ -51,6 +51,28 @@ Each seed generates 640 training points, 128 early-stopping points and 256 held-
 
 To try another question, fork the plan, remove `validation_seeds`, set `strategy` to `grid` and change `objective` to `throughput`. Which configuration is fastest above the accuracy floor? Treat timings from tiny laptop runs as noisy.
 
+## Compare GPU allocation policies
+
+Open [Compute](http://127.0.0.1:8080/#/compute) in the running lab. Select a policy, step through events and click a GPU to see which job holds it. Try **Add 4 A100s** and **Compare policies** with the same seed to see how extra capacity affects the same jobs. Quotas stay fixed until you edit them.
+
+For a smaller example, replay [three jobs on two GPUs](examples/allocation.json) through the API.
+
+```sh
+curl -fsS http://127.0.0.1:8080/v1/simulations \
+  -H 'Content-Type: application/json' \
+  --data-binary @examples/allocation.json
+```
+
+Vision has two hour-long jobs ready at minute zero. Language has an urgent ten-minute job arriving at minute ten. Each team has a quota of one GPU.
+
+| Policy | Language starts | All jobs finish | What happens |
+| --- | ---: | ---: | --- |
+| Strict quotas | 10 min | 120 min | Vision runs one job at a time. |
+| Borrow idle GPUs | 60 min | 70 min | Vision uses both GPUs and Language waits for one to free up. |
+| Priority reclaim | 10 min | 70 min | Language takes back a GPU. Vision resumes its interrupted job at minute 20. |
+
+All three use 130 GPU-minutes and cost a simulated $6.50. The model charges for busy time only, assumes one GPU per job and treats checkpoints as instantaneous. Average wait covers time to first start for jobs that started. Set `budget_cents` to cap spending or leave it at zero for unlimited time. The simulator runs in memory without submitting jobs or contacting Kueue.
+
 ## Work with an agent
 
 Keep the lab running. Build the local MCP adapter in another terminal.
