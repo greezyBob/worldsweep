@@ -9,7 +9,7 @@ rules:
     verbs: [get]
   - apiGroups: [batch]
     resources: [jobs]
-    verbs: [list, create]
+    verbs: [list, create, delete]
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list]

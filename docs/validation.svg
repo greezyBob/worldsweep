@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" role="img" aria-labelledby="title desc">
+  <title id="title">Which features fit a circle?</title>
+  <desc id="desc">On validation seeds 101 through 104, quadratic features beat linear features on every paired seed. Mean accuracy increased from 55.18 to 96.39 percent.</desc>
+  <rect width="960" height="350" rx="18" fill="#202337"/>
+  <g font-family="system-ui, sans-serif" fill="#fff">
+    <text x="38" y="43" font-size="14" fill="#c7bcff" font-weight="600" letter-spacing="2">WORLDSWEEP   /   CPU VALIDATION</text>
+    <text x="36" y="86" font-size="32" font-weight="600">Which features fit a circle?</text>
+    <text x="922" y="52" text-anchor="end" font-size="30" font-weight="600" fill="#71e0c0">+41.21 pp</text>
+    <text x="922" y="80" text-anchor="end" font-size="16" fill="#c2c9df">Mean accuracy gain</text>
+    <g font-size="15" fill="#d2d7ec">
+      <circle cx="44" cy="122" r="6" fill="#b9a6ff"/><text x="60" y="127">Linear · 55.18%</text>
+      <circle cx="249" cy="122" r="6" fill="#71e0c0"/><text x="265" y="127">Quadratic · 96.39%</text>
+    </g>
+    <path stroke="#3e445a" d="M160 153v150"/><text x="160" y="328" text-anchor="middle" font-size="14" fill="#c0c6db">40%</text>
+    <path stroke="#3e445a" d="M278 153v150"/><text x="278" y="328" text-anchor="middle" font-size="14" fill="#c0c6db">50%</text>
+    <path stroke="#3e445a" d="M396 153v150"/><text x="396" y="328" text-anchor="middle" font-size="14" fill="#c0c6db">60%</text>
+    <path stroke="#3e445a" d="M514 153v150"/><text x="514" y="328" text-anchor="middle" font-size="14" fill="#c0c6db">70%</text>
+    <path stroke="#3e445a" d="M632 153v150"/><text x="632" y="328" text-anchor="middle" font-size="14" fill="#c0c6db">80%</text>
+    <path stroke="#3e445a" d="M750 153v150"/><text x="750" y="328" text-anchor="middle" font-size="14" fill="#c0c6db">90%</text>
+    <path stroke="#3e445a" d="M868 153v150"/><text x="868" y="328" text-anchor="middle" font-size="14" fill="#c0c6db">100%</text>
+    <g font-size="16">
+      <text x="38" y="177" fill="#d2d7ec">Seed 101</text>
+      <path stroke="#737992" stroke-width="2" d="M268.8 172H789.6"/>
+      <circle cx="268.8" cy="172" r="7" fill="#b9a6ff"/>
+      <circle cx="789.6" cy="172" r="7" fill="#71e0c0"/>
+      <text x="254.8" y="177" text-anchor="end">49.2%</text>
+      <text x="803.6" y="177">93.4%</text>
+    </g>
+    <g font-size="16">
+      <text x="38" y="214" fill="#d2d7ec">Seed 102</text>
+      <path stroke="#737992" stroke-width="2" d="M305.7 209H835.7"/>
+      <circle cx="305.7" cy="209" r="7" fill="#b9a6ff"/>
+      <circle cx="835.7" cy="209" r="7" fill="#71e0c0"/>
+      <text x="291.7" y="214" text-anchor="end">52.3%</text>
+      <text x="849.7" y="214">97.3%</text>
+    </g>
+    <g font-size="16">
+      <text x="38" y="251" fill="#d2d7ec">Seed 103</text>
+      <path stroke="#737992" stroke-width="2" d="M471.6 246H835.7"/>
+      <circle cx="471.6" cy="246" r="7" fill="#b9a6ff"/>
+      <circle cx="835.7" cy="246" r="7" fill="#71e0c0"/>
+      <text x="457.6" y="251" text-anchor="end">66.4%</text>
+      <text x="849.7" y="251">97.3%</text>
+    </g>
+    <g font-size="16">
+      <text x="38" y="288" fill="#d2d7ec">Seed 104</text>
+      <path stroke="#737992" stroke-width="2" d="M310.3 283H840.3"/>
+      <circle cx="310.3" cy="283" r="7" fill="#b9a6ff"/>
+      <circle cx="840.3" cy="283" r="7" fill="#71e0c0"/>
+      <text x="296.3" y="288" text-anchor="end">52.7%</text>
+      <text x="854.3" y="288">97.7%</text>
+    </g>
+  </g>
+</svg>

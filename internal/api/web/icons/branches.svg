@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>Branches</title><defs><linearGradient id="g" x1="0" x2=".85" y1="0" y2="1"><stop stop-color="#e5edff"/><stop offset=".46" stop-color="#b5a2ff"/><stop offset=".75" stop-color="#8a67ff"/><stop offset="1" stop-color="#79ebff"/></linearGradient></defs><g fill="none" stroke="url(#g)" stroke-width="6" stroke-linecap="round">
+<path d="M10 27L25 70Q30 84 36 70L51 32M50 34L64 70Q70 84 75 70L90 27"/>
+<path d="M24 27L32 47M76 27L68 47"/></g>
+<circle cx="50" cy="26" r="8" fill="#f7f4ff"/><circle cx="50" cy="64" r="4" fill="#91e9ff"/></svg>

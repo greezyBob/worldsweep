@@ -43,11 +43,13 @@ func inbox(reader results.Reader, dir string) http.Handler {
 		}
 		id := event.ResourceID.String()
 		var rows []results.Row
+		var analysis results.Report
 		var err error
 		if event.Type == "sweep.completed" {
 			var sweep results.Summary
 			sweep, err = reader.Sweep(r.Context(), id)
 			rows = sweep.Runs
+			analysis = sweep.Report
 		} else {
 			var row results.Row
 			row, err = reader.Run(r.Context(), id)
@@ -66,10 +68,17 @@ func inbox(reader results.Reader, dir string) http.Handler {
 		}
 		var report bytes.Buffer
 		fmt.Fprintf(&report, "%s %s: %d/%d succeeded at %s\n", event.Type, id, succeeded, len(rows), event.CompletedAt.UTC().Format(time.RFC3339))
+		if analysis.Complete {
+			fmt.Fprintln(&report, analysis.Recommendation)
+			fmt.Fprintln(&report, analysis.Next)
+		}
 		for _, row := range rows {
-			fmt.Fprintf(&report, "\n%s  seed=%d  %s  %s", row.ID, row.Seed, row.Parameters["precision"], row.Status)
+			fmt.Fprintf(&report, "\n%s  seed=%d  %v  %s", row.ID, row.Seed, row.Parameters, row.Status)
 			if m := row.Metrics; m != nil {
-				fmt.Fprintf(&report, "  validation accuracy %.2f%%  %.0f images/s  peak allocated %.1f MiB", 100*m.Accuracy, m.Throughput, float64(m.PeakBytes)/(1<<20))
+				fmt.Fprintf(&report, "  validation accuracy %.2f%%  %.0f samples/s", 100*m.Accuracy, m.Throughput)
+				if m.PeakBytes > 0 {
+					fmt.Fprintf(&report, "  peak allocated %.1f MiB", float64(m.PeakBytes)/(1<<20))
+				}
 			}
 			if row.Error != "" {
 				fmt.Fprintf(&report, "  %s", row.Error)

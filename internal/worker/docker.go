@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,7 +51,55 @@ func RunDocker(ctx context.Context, logger *slog.Logger, databaseURL, image stri
 		span.SetAttributes(attribute.String("run.id", record.ID), attribute.String("run.image", record.Image))
 		logger.Info("executing run", "run_id", record.ID, "image", record.Image)
 		start := time.Now()
-		result, failure, err := executeContainer(ctx, record)
+		work, cancel := context.WithCancel(ctx)
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-work.Done():
+					return
+				case <-ticker.C:
+					if len(record.Plan.Command) > 0 {
+						sample, stop := context.WithTimeout(work, 500*time.Millisecond)
+						logs, e := docker(sample, "logs", "--tail", "40", "worldsweep-"+record.ID)
+						if e == nil {
+							captureProgress(sample, store, record.ID, []byte(logs))
+						}
+						stop()
+					}
+					if current, e := store.Get(work, record.ID); e == nil && current.Cancel {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+		if record.Cancel {
+			cancel()
+		}
+		result, failure, err := executeContainer(work, record)
+		interrupted := work.Err() != nil
+		cancel()
+		<-done
+		if interrupted && ctx.Err() == nil {
+			name := "worldsweep-" + record.ID
+			cleanup, stop := context.WithTimeout(ctx, 15*time.Second)
+			defer stop()
+			found, e := docker(cleanup, "ps", "-aq", "--filter", "name=^/"+name+"$")
+			if e != nil {
+				return nil, "", e
+			}
+			if found != "" {
+				if _, e = docker(cleanup, "stop", "--time", "3", name); e != nil {
+					return nil, "", e
+				}
+			}
+			return nil, "cancelled", nil
+		}
 		outcome := "succeeded"
 		if err != nil {
 			outcome = "interrupted"
@@ -142,8 +191,12 @@ func executeContainer(ctx context.Context, record runstore.Record) (json.RawMess
 	if err != nil {
 		return nil, "", err
 	}
-	if !validWorkloadResult(output) {
-		return nil, "invalid smoke workload result", nil
+	if len(record.Plan.Command) > 0 {
+		lines := bytes.Split(bytes.TrimSpace(output), []byte("\n"))
+		output = lines[len(lines)-1]
+	}
+	if !validWorkloadResult(output, len(record.Plan.Command) > 0) {
+		return nil, "invalid workload result", nil
 	}
 	return output, "", nil
 }

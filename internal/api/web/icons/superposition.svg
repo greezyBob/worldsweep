@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>Superposition</title><defs><linearGradient id="g" x1="0" x2=".85" y1="0" y2="1"><stop stop-color="#e5edff"/><stop offset=".46" stop-color="#b5a2ff"/><stop offset=".75" stop-color="#8a67ff"/><stop offset="1" stop-color="#79ebff"/></linearGradient></defs><g stroke="url(#g)" stroke-width="4.5" fill="none">
+<ellipse cx="50" cy="50" rx="42" ry="17" transform="rotate(-30 50 50)"/>
+<ellipse cx="50" cy="50" rx="42" ry="17" transform="rotate(30 50 50)"/>
+<ellipse cx="50" cy="50" rx="42" ry="17" transform="rotate(90 50 50)"/></g>
+<circle cx="50" cy="50" r="9" fill="#fff"/><circle cx="78" cy="25" r="5" fill="#8af4ff"/></svg>

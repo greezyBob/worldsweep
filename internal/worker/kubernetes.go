@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/greezyBob/worldsweep/internal/runstore"
@@ -80,20 +82,46 @@ func RunKubernetes(ctx context.Context, logger *slog.Logger, target runstore.Clu
 		started := time.Now()
 		reconcileCtx, span := tracer.Start(ctx, "worker.kubernetes.reconcile", trace.WithAttributes(
 			attribute.String("k8s.namespace.name", target.Namespace), attribute.String("kueue.localqueue.name", target.Queue)))
-		var jobs map[string]clusterJob
-		var listErr error
-		attemptedList := false
-		err := store.ReconcileCluster(reconcileCtx, target, image, func(record runstore.Record) (runstore.ClusterObservation, error) {
-			// List inside the reconciliation lock so a restarted worker can't
-			// mistake a stale snapshot for deletion of a previously seen Job.
-			if !attemptedList {
-				jobs, listErr = listClusterJobs(reconcileCtx, kube)
-				attemptedList = true
+		snapshot := sync.OnceValues(func() (map[string]clusterJob, error) {
+			var list struct{ Items []clusterJob }
+			if err := kube.read(reconcileCtx, &list, "get", "jobs", "-l", managedBy+"=worldsweep,"+queueName+"="+target.Queue); err != nil {
+				return nil, err
 			}
-			if listErr != nil {
-				return runstore.ClusterObservation{}, listErr
+			jobs := make(map[string]clusterJob, len(list.Items))
+			for _, job := range list.Items {
+				jobs[job.Metadata.Name] = job
 			}
-			return observeClusterJob(reconcileCtx, kube, record, jobs[record.Cluster.Job])
+			return jobs, nil
+		})
+		err := store.ReconcileConcurrent(reconcileCtx, target, image, func(record runstore.Record) (runstore.ClusterObservation, error) {
+			jobs, err := snapshot()
+			if err != nil {
+				return runstore.ClusterObservation{}, err
+			}
+			job := jobs[record.Cluster.Job]
+			// Another replica may have dispatched after our snapshot. Verify before
+			// reporting a missing job or acting on a cancellation or admission timeout.
+			if record.Cancel || record.Plan.Spec.AdmissionSeconds > 0 || record.Cluster.UID != job.Metadata.UID {
+				var list struct{ Items []clusterJob }
+				if err = kube.read(reconcileCtx, &list, "get", "jobs", "-l", managedBy+"=worldsweep,"+runLabel+"="+record.ID); err != nil {
+					return runstore.ClusterObservation{}, err
+				}
+				job = clusterJob{}
+				for _, candidate := range list.Items {
+					if candidate.Metadata.Name == record.Cluster.Job {
+						job = candidate
+						break
+					}
+				}
+			}
+			state, err := observeClusterJob(reconcileCtx, kube, record, job)
+			if err == nil && len(record.Plan.Command) > 0 && state.UID != "" && !record.Cancel && (state.Phase == "admitted" || state.Result != nil || state.Failure != "") {
+				logs, e := kube(reconcileCtx, nil, "logs", "job/"+record.Cluster.Job, "-c", "train", "--tail=40", "--limit-bytes=16384", "--pod-running-timeout=1s")
+				if e == nil {
+					captureProgress(reconcileCtx, store, record.ID, logs)
+				}
+			}
+			return state, err
 		})
 		outcome := kubernetesOutcome(ctx, err)
 		if outcome == "error" {
@@ -181,18 +209,6 @@ type clusterJob struct {
 	}
 }
 
-func listClusterJobs(ctx context.Context, kube kubectl) (map[string]clusterJob, error) {
-	var list struct{ Items []clusterJob }
-	if err := kube.read(ctx, &list, "get", "jobs", "-l", managedBy+"=worldsweep"); err != nil {
-		return nil, err
-	}
-	jobs := make(map[string]clusterJob, len(list.Items))
-	for _, job := range list.Items {
-		jobs[job.Metadata.Name] = job
-	}
-	return jobs, nil
-}
-
 func newClusterJob(record runstore.Record) ([]byte, error) {
 	labels := map[string]string{managedBy: "worldsweep", runLabel: record.ID}
 	gpu := fmt.Sprint(record.Plan.Spec.GPUsPerRun)
@@ -234,7 +250,17 @@ func observeClusterJob(ctx context.Context, kube kubectl, record runstore.Record
 		state.Failure = "Kubernetes Job was removed or replaced before results were collected"
 		return state, nil
 	}
+	limit := record.Plan.Spec.AdmissionSeconds
+	expired := limit > 0 && record.Started != nil && time.Since(*record.Started) >= time.Duration(limit)*time.Second && record.Cluster.Phase != "admitted"
 	if job.Metadata.UID == "" {
+		if expired {
+			state.Failure = "admission timed out"
+			return state, nil
+		}
+		if record.Cancel {
+			state.Failure = "cancelled"
+			return state, nil
+		}
 		manifest, err := newClusterJob(record)
 		if err != nil {
 			return state, err
@@ -254,6 +280,14 @@ func observeClusterJob(ctx context.Context, kube kubectl, record runstore.Record
 		return state, fmt.Errorf("unexpected Kubernetes Job %s; check its labels and image", record.Cluster.Job)
 	}
 	state.UID = job.Metadata.UID
+	if record.Cancel || expired && job.Spec.Suspend {
+		_, err := kube(ctx, nil, "delete", "job", record.Cluster.Job, "--ignore-not-found", "--cascade=foreground", "--wait=true", "--timeout=12s")
+		state.Failure = "cancelled"
+		if !record.Cancel {
+			state.Failure = "admission timed out"
+		}
+		return state, err
+	}
 	for _, condition := range job.Status.Conditions {
 		if condition.Status != "True" {
 			continue
@@ -263,7 +297,7 @@ func observeClusterJob(ctx context.Context, kube kubectl, record runstore.Record
 			state.Failure = strings.TrimSpace("Kubernetes Job failed: " + condition.Reason + " " + condition.Message)
 			return state, nil
 		case "Complete":
-			return collectClusterResult(ctx, kube, state)
+			return collectClusterResult(ctx, kube, state, len(record.Plan.Command) > 0)
 		}
 	}
 	state.Phase = "admitted"
@@ -273,7 +307,7 @@ func observeClusterJob(ctx context.Context, kube kubectl, record runstore.Record
 	return state, nil
 }
 
-func collectClusterResult(ctx context.Context, kube kubectl, state runstore.ClusterObservation) (runstore.ClusterObservation, error) {
+func collectClusterResult(ctx context.Context, kube kubectl, state runstore.ClusterObservation, custom bool) (runstore.ClusterObservation, error) {
 	var pods struct {
 		Items []struct{ Metadata struct{ Name string } }
 	}
@@ -291,13 +325,13 @@ func collectClusterResult(ctx context.Context, kube kubectl, state runstore.Clus
 	}
 	// Kubernetes logs multiplex stdout and stderr; the workload prints the
 	// complete result on a single line.
-	for line := range bytes.SplitSeq(logs, []byte("\n")) {
+	for _, line := range slices.Backward(bytes.Split(logs, []byte("\n"))) {
 		line = bytes.TrimSpace(line)
-		if validWorkloadResult(line) {
+		if validWorkloadResult(line, custom) {
 			state.Result = line
 			return state, nil
 		}
 	}
-	state.Failure = "invalid smoke workload result"
+	state.Failure = "invalid workload result"
 	return state, nil
 }

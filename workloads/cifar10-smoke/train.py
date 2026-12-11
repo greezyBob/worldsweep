@@ -1,4 +1,5 @@
 import argparse
+import copy
 import json
 from pathlib import Path
 import time
@@ -22,7 +23,6 @@ args = parser.parse_args()
 torch.manual_seed(args.seed)
 torch.backends.cudnn.allow_tf32 = False
 torch.backends.cuda.matmul.allow_tf32 = False
-torch.cuda.reset_peak_memory_stats()
 train, labels = load("train")
 validation, expected = load("validation")
 model = nn.Sequential(
@@ -33,7 +33,18 @@ model = nn.Sequential(
 optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
 mixed = args.precision == "fp16"
 scaler = torch.amp.GradScaler("cuda", enabled=mixed)
+# Warm up kernels without changing the weights or training optimizer state.
+warm = copy.deepcopy(model)
+warm_optimizer = torch.optim.Adam(warm.parameters(), lr=0.001)
+warm_scaler = torch.amp.GradScaler("cuda", enabled=mixed)
+with torch.autocast("cuda", dtype=torch.float16, enabled=mixed):
+    warm_loss = nn.functional.cross_entropy(warm(train[:32]), labels[:32])
+warm_scaler.scale(warm_loss).backward()
+warm_scaler.step(warm_optimizer)
+warm_scaler.update()
+del warm_optimizer, warm_scaler, warm_loss, warm
 torch.cuda.synchronize()
+torch.cuda.reset_peak_memory_stats()
 start = time.perf_counter()
 for batch in torch.randperm(len(train), device="cuda").split(32):
     optimizer.zero_grad()
@@ -48,6 +59,13 @@ model.eval()
 with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16, enabled=mixed):
     predictions = torch.cat([model(x).argmax(1) for x in validation.split(32)])
 print(json.dumps({
+    "training_seconds": duration,
+    "environment": {
+        "gpu": torch.cuda.get_device_name(),
+        "torch": torch.__version__,
+        "cuda": torch.version.cuda,
+        "dataset": "cifar10-binary-batch1-first-1024-next-256",
+    },
     "validation_accuracy": (predictions == expected).float().mean().item(),
     "training_images_per_second": len(train) / duration,
     "peak_allocated_gpu_bytes": torch.cuda.max_memory_allocated(),

@@ -5,34 +5,44 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"github.com/greezyBob/worldsweep/internal/experiment"
 )
 
 var (
 	ErrQueueEmpty = errors.New("no queued or interrupted runs")
-	ErrSlotBusy   = errors.New("local GPU slot already held")
+	ErrSlotBusy   = errors.New("local slot already held")
 )
 
-// Single local GPU slot. Keep the session lock across execution, but commit
-// the claim before touching Docker. Closing the session releases the slot.
+// One slot per local backend. Keep the session lock across execution, but commit
+// the claim before executing work. Closing the session releases the slot.
 func (s *Store) WithSlot(ctx context.Context, image string, execute func(Record) (json.RawMessage, string, error)) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	cpu := image == experiment.CPU
+	lock := 7107632
+	if cpu {
+		lock = 7107634
+	}
 	var locked bool
-	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(7107632)`).Scan(&locked); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, lock).Scan(&locked); err != nil {
 		return err
 	}
 	if !locked {
 		return ErrSlotBusy
 	}
-	defer conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(7107632)`)
+	defer conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, lock)
 	var id string
-	err = conn.QueryRowContext(ctx, `UPDATE runs SET status='running', image=coalesce(image,$1)
+	err = conn.QueryRowContext(ctx, `UPDATE runs SET status='running', started_at=coalesce(started_at,now()), image=coalesce(image,$1)
 		WHERE id=(SELECT id FROM runs WHERE status IN ('running','queued') AND cluster_target IS NULL
-		ORDER BY (status='running') DESC, created_at, sweep_ordinal, id LIMIT 1 FOR UPDATE SKIP LOCKED)
-		RETURNING id`, image).Scan(&id)
+ AND coalesce(plan->'spec'->>'workload'='classifier-cpu-v1',false)=$2
+ AND (plan->>'image'=$1 OR (NOT $3 AND NOT plan ? 'image'))
+		ORDER BY (status='running') DESC, created_at, CASE WHEN plan->'spec'->>'strategy'='adaptive' THEN
+ (sweep_ordinal-1)% (SELECT jsonb_array_length(s.plan->'spec'->'seeds') FROM sweeps s WHERE s.id=runs.sweep_id) END, sweep_ordinal, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING id`, image, cpu, experiment.CustomImage(image)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrQueueEmpty
 	}
@@ -69,17 +79,17 @@ func finish(ctx context.Context, conn *sql.Conn, id string, result json.RawMessa
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE runs SET status=$2, result=$3, failure=$4,
+	_, err = tx.ExecContext(ctx, `UPDATE runs SET finished_at=now(),status=CASE WHEN cancel_requested THEN 'cancelled' ELSE $2 END,
+ result=CASE WHEN NOT cancel_requested THEN $3::jsonb END, failure=$4,
 		cluster_job_uid=coalesce(nullif($5,''),cluster_job_uid), cluster_phase=NULL WHERE id=$1`, id, status, payload, failure, uid)
 	if err != nil {
 		return err
 	}
 	if sweep.Valid {
-		_, err = tx.ExecContext(ctx, `INSERT INTO completion_events(kind,resource_id,succeeded,failed)
-			SELECT 'sweep.completed',$1,count(*) FILTER (WHERE status='succeeded'),count(*) FILTER (WHERE status='failed')
-			FROM runs WHERE sweep_id=$1
-			HAVING bool_and(status IN ('succeeded','failed'))
-			ON CONFLICT (kind,resource_id) DO NOTHING`, sweep.String)
+		if err = prune(ctx, tx, sweep.String); err != nil {
+			return err
+		}
+		err = completeSweep(ctx, tx, sweep.String)
 	} else {
 		_, err = tx.ExecContext(ctx, `INSERT INTO completion_events(kind,resource_id,succeeded,failed)
 			VALUES ('run.completed',$1,($2::text='succeeded')::int,($2::text='failed')::int)

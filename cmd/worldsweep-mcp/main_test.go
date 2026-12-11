@@ -113,4 +113,25 @@ func TestReviewedSweepThroughMCP(t *testing.T) {
 			t.Fatalf("unexpected row: %+v", r)
 		}
 	}
+
+	var catalog catalogOutput
+	call("list_workloads", struct{}{}, &catalog, "")
+	if len(catalog.Workloads) < 2 {
+		t.Fatal(catalog)
+	}
+	var run details
+	call("get_training_metrics", runLookup{first.RunIDs[0]}, &run, "")
+	if run.Status != "queued" {
+		t.Fatal(run)
+	}
+	call("cancel_sweep", lookup{first.ID}, &result, "")
+	if !result.Report.Complete || result.Runs[0].Status != "cancelled" {
+		t.Fatal(result)
+	}
+	var next previewOutput
+	call("retry_failed_runs", lookup{first.ID}, &next, "")
+	if next.Submission.Spec.Parent != first.ID || next.RunCount != 2 {
+		t.Fatal(next)
+	}
+	call("get_sweep", lookup{next.Submission.SweepID}, nil, "404")
 }

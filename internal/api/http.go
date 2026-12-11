@@ -21,10 +21,13 @@ func WithRuns(store *runstore.Store) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.Handle("POST /v1/experiments/preview", otelhttp.NewHandler(http.HandlerFunc(preview), "POST /v1/experiments/preview"))
+	mux.HandleFunc("GET /v1/workloads", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, experiment.Catalog()) })
 	if store != nil {
 		registerRuns(mux, store)
+		dashboard(mux)
+		reports(mux, store)
 	}
-	return mux
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 func preview(w http.ResponseWriter, r *http.Request) {
@@ -32,12 +35,15 @@ func preview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	plan, err := experiment.Preview(spec)
+	plan, err := experiment.Review(spec)
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, plan)
+	writeJSON(w, http.StatusOK, struct {
+		experiment.Plan
+		Estimate experiment.Estimate `json:"estimate"`
+	}{plan, plan.Estimate()})
 }
 
 func readSpec(w http.ResponseWriter, r *http.Request) (experiment.Spec, bool) {

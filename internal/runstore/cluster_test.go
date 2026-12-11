@@ -65,3 +65,52 @@ func TestClusterReconciliationDispatchesAllRunsBeforeCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestClusterCapacityAndCancellation(t *testing.T) {
+	s := isolatedStore(t)
+	ctx := t.Context()
+	spec := experiment.Spec{Name: "limited", Workload: experiment.Smoke, Seeds: []uint32{1, 2}, Grid: map[string][]string{"precision": {"fp32"}}, GPUsPerRun: 1, TimeoutSeconds: 10, MaxParallel: 1}
+	a, _, err := submission.SubmitSweep(ctx, s, uuid.New(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := runstore.ClusterTarget{Context: "test", Queue: "gpu", Namespace: "one"}
+	var first, second []string
+	err = s.ReconcileCluster(ctx, target, "image", func(r runstore.Record) (runstore.ClusterObservation, error) {
+		first = append(first, r.ID)
+		// Another worker can dispatch an unrelated sweep while this Job is in flight.
+		if len(first) == 1 {
+			_, _, err := submission.SubmitSweep(ctx, s, uuid.New(), spec)
+			if err != nil {
+				return runstore.ClusterObservation{}, err
+			}
+			err = s.ReconcileCluster(ctx, target, "image", func(other runstore.Record) (runstore.ClusterObservation, error) {
+				second = append(second, other.ID)
+				return runstore.ClusterObservation{UID: other.ID, Phase: "admitted"}, nil
+			})
+			if err != nil {
+				return runstore.ClusterObservation{}, err
+			}
+		}
+		return runstore.ClusterObservation{UID: r.ID, Phase: "admitted"}, nil
+	})
+	if err != nil || len(first) != 1 || len(second) != 1 || slices.Contains(a.RunIDs, second[0]) {
+		t.Fatalf("capacity violated: %v %v %v", first, second, err)
+	}
+	if err = s.Cancel(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	err = s.ReconcileCluster(ctx, target, "image", func(r runstore.Record) (runstore.ClusterObservation, error) {
+		if r.Cancel {
+			return runstore.ClusterObservation{Failure: "cancelled"}, nil
+		}
+		return runstore.ClusterObservation{UID: r.ID, Phase: "admitted"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, _, err := s.ClaimCompletion(ctx)
+	if err != nil || event.Cancelled != 2 || event.ResourceID != a.ID {
+		t.Fatalf("completion %+v: %v", event, err)
+	}
+}

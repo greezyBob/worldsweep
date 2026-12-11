@@ -85,6 +85,10 @@ type reviewedSweep struct {
 }
 
 type previewOutput struct {
+	Estimate experiment.Estimate `json:"estimate"`
+	Image    string              `json:"image,omitempty"`
+	Command  []string            `json:"command,omitempty"`
+
 	Submission reviewedSweep    `json:"submission"`
 	RunCount   int              `json:"run_count"`
 	Runs       []experiment.Run `json:"runs"`
@@ -107,8 +111,9 @@ func newServer(a apiClient) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "worldsweep", Version: "1.0.0"}, &mcp.ServerOptions{Instructions: "Preview first and show the user the exact plan. Only call submit_sweep after the user approves that preview. Reuse the submission object for retries. Jobs run asynchronously."})
 	mcp.AddTool(s, &mcp.Tool{Name: "preview_sweep", Description: "Expand a structured experiment spec without queuing jobs. Return the reviewed submission object and ordered runs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, a.preview)
 	mcp.AddTool(s, &mcp.Tool{Name: "submit_sweep", Description: "Queue the exact submission object from an approved preview. Retrying with that same object returns the same IDs."}, a.submit)
-	mcp.AddTool(s, &mcp.Tool{Name: "get_sweep", Description: "Read per-run status, seed, parameters, metrics and failures for a sweep.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, a.get)
+	mcp.AddTool(s, &mcp.Tool{Name: "get_sweep", Description: "Read the experiment report, paired comparisons, recommendation, status, metrics and failures.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, a.get)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_sweeps", Description: "Find recent sweeps on this instance, newest first. Returns names, IDs, submission times and run status counts. Use get_sweep for metrics.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, a.list)
+	addResearchTools(s, a)
 	return s
 }
 
@@ -133,7 +138,7 @@ func (a apiClient) preview(ctx context.Context, _ *mcp.CallToolRequest, in previ
 	}
 	id := uuid.NewString()
 	hash, err := fingerprint(id, plan.Spec)
-	return nil, previewOutput{reviewedSweep{id, hash, plan.Spec}, plan.RunCount, plan.Runs}, err
+	return nil, previewOutput{plan.Estimate(), plan.Image, plan.Command, reviewedSweep{id, hash, plan.Spec}, plan.RunCount, plan.Runs}, err
 }
 
 func (a apiClient) submit(ctx context.Context, _ *mcp.CallToolRequest, in reviewedSweep) (*mcp.CallToolResult, sweepIDs, error) {

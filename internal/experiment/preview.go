@@ -13,6 +13,20 @@ const (
 )
 
 type Spec struct {
+	Revision         string `json:"workload_revision,omitempty"`
+	MaxParallel      int    `json:"max_parallel_runs,omitempty"`
+	AdmissionSeconds int    `json:"admission_timeout_seconds,omitempty"`
+
+	Validate      []uint32 `json:"validation_seeds,omitempty"`
+	Only          []int    `json:"only_ordinals,omitempty"`
+	Parent        string   `json:"parent_sweep_id,omitempty"`
+	Objective     string   `json:"objective,omitempty"`
+	MinAccuracy   float64  `json:"min_accuracy,omitempty"`
+	Strategy      string   `json:"strategy,omitempty"`
+	HourlyUSD     float64  `json:"gpu_hourly_usd,omitempty"`
+	MaxUSD        float64  `json:"max_usd,omitempty"`
+	BudgetSeconds int      `json:"max_compute_seconds,omitempty"`
+
 	Name           string              `json:"name"`
 	Workload       string              `json:"workload"`
 	Seeds          []uint32            `json:"seeds"`
@@ -28,6 +42,9 @@ type Run struct {
 }
 
 type Plan struct {
+	Image   string   `json:"image,omitempty"`
+	Command []string `json:"command,omitempty"`
+
 	Spec     Spec  `json:"spec"`
 	RunCount int   `json:"run_count"`
 	Runs     []Run `json:"runs"`
@@ -39,6 +56,8 @@ func (p Plan) SingleRunPlans() []Plan {
 	children := make([]Plan, 0, len(p.Runs))
 	for _, run := range p.Runs {
 		spec := p.Spec
+		spec.Only = nil
+		spec.Validate = nil
 		spec.Seeds = []uint32{run.Seed}
 		spec.Grid = make(map[string][]string, len(run.Parameters))
 		for key, value := range run.Parameters {
@@ -46,7 +65,7 @@ func (p Plan) SingleRunPlans() []Plan {
 		}
 		run.Ordinal = 1
 		run.Parameters = maps.Clone(run.Parameters)
-		children = append(children, Plan{Spec: spec, RunCount: 1, Runs: []Run{run}})
+		children = append(children, Plan{Image: p.Image, Command: p.Command, Spec: spec, RunCount: 1, Runs: []Run{run}})
 	}
 	return children
 }
@@ -57,7 +76,7 @@ func Preview(spec Spec) (Plan, error) {
 	if spec.Name == "" || spec.Workload == "" {
 		return Plan{}, fmt.Errorf("name and workload are required")
 	}
-	if spec.GPUsPerRun != 1 {
+	if spec.GPUsPerRun != 1 && !(spec.GPUsPerRun == 0 && spec.Workload == CPU) {
 		return Plan{}, fmt.Errorf("gpus_per_run must be 1")
 	}
 	if spec.TimeoutSeconds < 1 {
@@ -118,5 +137,22 @@ func Preview(spec Spec) (Plan, error) {
 		}
 		runs = append(runs, Run{Ordinal: index + 1, Seed: seed, Parameters: parameters})
 	}
-	return Plan{Spec: spec, RunCount: runCount, Runs: runs}, nil
+	if len(spec.Only) > 0 {
+		if spec.Strategy == "adaptive" {
+			return Plan{}, fmt.Errorf("selected runs require grid strategy")
+		}
+		selected := make([]Run, 0, len(spec.Only))
+		last := 0
+		for _, i := range spec.Only {
+			if i <= last || i > runCount {
+				return Plan{}, fmt.Errorf("only_ordinals must be increasing and within grid")
+			}
+			last = i
+			run := runs[i-1]
+			run.Ordinal = len(selected) + 1
+			selected = append(selected, run)
+		}
+		runs = selected
+	}
+	return Plan{Spec: spec, RunCount: len(runs), Runs: runs}, nil
 }

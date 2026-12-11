@@ -152,3 +152,42 @@ func TestKubectlFailureEmitsChildSpanAndDuration(t *testing.T) {
 	}
 	t.Fatal("missing command duration")
 }
+
+func TestRegisteredTrainingJob(t *testing.T) {
+	r := runstore.Record{ID: "abc", Image: "custom", Cluster: &runstore.ClusterRun{ClusterTarget: runstore.ClusterTarget{Queue: "gpu"}, Job: "worldsweep-abc"},
+		Plan: experiment.Plan{Command: []string{"python", "train.py"}, Runs: []experiment.Run{{Seed: 13, Parameters: map[string]string{"batch": "64", "model": "small"}}}}}
+	var job clusterJob
+	state, err := observeClusterJob(t.Context(), func(_ context.Context, input []byte, args ...string) ([]byte, error) {
+		var obj struct {
+			Spec struct {
+				Template struct {
+					Spec struct{ Containers []struct{ Command []string } }
+				}
+			}
+		}
+		if err := json.Unmarshal(input, &obj); err != nil {
+			t.Fatal(err)
+		}
+		if cmd := obj.Spec.Template.Spec.Containers[0].Command; !slices.Equal(cmd, []string{"python", "train.py", "--seed", "13", "--batch=64", "--model=small"}) {
+			t.Fatal(cmd)
+		}
+		if err := json.Unmarshal(input, &job); err != nil {
+			t.Fatal(err)
+		}
+		job.Metadata.UID = "uid"
+		return json.Marshal(job)
+	}, r, job)
+	if err != nil || state.Phase != "waiting_for_admission" {
+		t.Fatal(state, err)
+	}
+	r.Cluster.UID = state.UID
+	r.Cancel = true
+	deleted := false
+	state, err = observeClusterJob(t.Context(), func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		deleted = slices.Equal(args[:3], []string{"delete", "job", "worldsweep-abc"})
+		return nil, nil
+	}, r, job)
+	if err != nil || !deleted || state.Failure != "cancelled" {
+		t.Fatal(state, err)
+	}
+}

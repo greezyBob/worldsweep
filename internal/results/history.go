@@ -7,6 +7,8 @@ type SweepHistory struct {
 }
 
 type SweepEntry struct {
+	Cancelled   int       `json:"cancelled"`
+	Pruned      int       `json:"pruned"`
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
 	SubmittedAt time.Time `json:"submitted_at"`

@@ -7,14 +7,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/greezyBob/worldsweep/internal/experiment"
 )
 
 type Metrics struct {
-	Accuracy   float64 `json:"validation_accuracy"`
-	Throughput float64 `json:"training_images_per_second"`
-	PeakBytes  int64   `json:"peak_allocated_gpu_bytes"`
+	TrainingSeconds float64 `json:"training_seconds,omitempty"`
+	Accuracy        float64 `json:"validation_accuracy"`
+	Throughput      float64 `json:"training_images_per_second"`
+	PeakBytes       int64   `json:"peak_allocated_gpu_bytes"`
 }
 
 type ClusterStatus struct {
@@ -25,6 +27,12 @@ type ClusterStatus struct {
 }
 
 type Row struct {
+	Created  time.Time  `json:"created_at"`
+	Started  *time.Time `json:"started_at,omitempty"`
+	Finished *time.Time `json:"finished_at,omitempty"`
+	Image    string     `json:"image,omitempty"`
+	Cancel   bool       `json:"cancel_requested,omitempty"`
+
 	ID         string            `json:"id"`
 	Seed       uint32            `json:"seed"`
 	Parameters map[string]string `json:"parameters"`
@@ -35,6 +43,10 @@ type Row struct {
 }
 
 type Summary struct {
+	ValidationID string          `json:"validation_sweep_id,omitempty"`
+	Spec         experiment.Spec `json:"spec"`
+	Report       Report          `json:"report"`
+
 	ID   string `json:"id"`
 	Runs []Row  `json:"runs"`
 }
@@ -63,6 +75,7 @@ func (r Reader) get(ctx context.Context, path string, out any) error {
 func (r Reader) Run(ctx context.Context, id string) (Row, error) {
 	var run struct {
 		ID      string          `json:"id"`
+		Created time.Time       `json:"created_at"`
 		Status  string          `json:"status"`
 		Error   string          `json:"error"`
 		Plan    experiment.Plan `json:"plan"`
@@ -78,25 +91,13 @@ func (r Reader) Run(ctx context.Context, id string) (Row, error) {
 	}
 	spec := run.Plan.Runs[0]
 	return Row{
-		ID: run.ID, Seed: spec.Seed, Parameters: spec.Parameters, Status: run.Status,
+		ID: run.ID, Created: run.Created, Seed: spec.Seed, Parameters: spec.Parameters, Status: run.Status,
 		Metrics: run.Result, Error: run.Error, Cluster: run.Cluster,
 	}, nil
 }
 
 func (r Reader) Sweep(ctx context.Context, id string) (Summary, error) {
-	var sweep struct {
-		RunIDs []string `json:"run_ids"`
-	}
-	if err := r.get(ctx, "/v1/sweeps/"+url.PathEscape(id), &sweep); err != nil {
-		return Summary{}, err
-	}
-	out := Summary{ID: id}
-	for _, runID := range sweep.RunIDs {
-		row, err := r.Run(ctx, runID)
-		if err != nil {
-			return Summary{}, err
-		}
-		out.Runs = append(out.Runs, row)
-	}
-	return out, nil
+	var out Summary
+	err := r.get(ctx, "/v1/sweeps/"+url.PathEscape(id)+"/report", &out)
+	return out, err
 }

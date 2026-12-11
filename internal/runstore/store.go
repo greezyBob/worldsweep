@@ -14,6 +14,12 @@ import (
 type Store struct{ db *sql.DB }
 
 type Record struct {
+	Logs     string          `json:"logs,omitempty"`
+	Cancel   bool            `json:"cancel_requested,omitempty"`
+	Started  *time.Time      `json:"started_at,omitempty"`
+	Finished *time.Time      `json:"finished_at,omitempty"`
+	Curve    json.RawMessage `json:"curve,omitempty"`
+
 	ID        string          `json:"id"`
 	Status    string          `json:"status"`
 	CreatedAt time.Time       `json:"created_at"`
@@ -50,7 +56,12 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		created_at timestamptz NOT NULL DEFAULT now(),
 		plan jsonb NOT NULL
 	);
-	ALTER TABLE runs ADD COLUMN IF NOT EXISTS image text,
+	ALTER TABLE runs ADD COLUMN IF NOT EXISTS cancel_requested boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS started_at timestamptz,
+ ADD COLUMN IF NOT EXISTS finished_at timestamptz,
+ ADD COLUMN IF NOT EXISTS logs text,
+ ADD COLUMN IF NOT EXISTS curve jsonb,
+ ADD COLUMN IF NOT EXISTS image text,
 		ADD COLUMN IF NOT EXISTS result jsonb,
 		ADD COLUMN IF NOT EXISTS failure text,
 		ADD COLUMN IF NOT EXISTS cluster_target text,
@@ -59,7 +70,8 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	CREATE TABLE IF NOT EXISTS sweeps (
 		id uuid PRIMARY KEY, plan jsonb NOT NULL
 	);
-	ALTER TABLE runs ADD COLUMN IF NOT EXISTS sweep_id uuid REFERENCES sweeps(id),
+	ALTER TABLE sweeps ADD COLUMN IF NOT EXISTS validation_id uuid REFERENCES sweeps(id);
+ ALTER TABLE runs ADD COLUMN IF NOT EXISTS sweep_id uuid REFERENCES sweeps(id),
 		ADD COLUMN IF NOT EXISTS sweep_ordinal integer;
 	CREATE UNIQUE INDEX IF NOT EXISTS runs_sweep_order ON runs(sweep_id,sweep_ordinal) WHERE sweep_id IS NOT NULL;
 	CREATE TABLE IF NOT EXISTS completion_events (
@@ -73,7 +85,9 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		delivered_at timestamptz,
 		UNIQUE(kind,resource_id)
 	);
-	CREATE INDEX IF NOT EXISTS pending_events ON completion_events(available_at,id) WHERE delivered_at IS NULL`)
+	ALTER TABLE completion_events ADD COLUMN IF NOT EXISTS cancelled integer NOT NULL DEFAULT 0,
+ ADD COLUMN IF NOT EXISTS pruned integer NOT NULL DEFAULT 0;
+ CREATE INDEX IF NOT EXISTS pending_events ON completion_events(available_at,id) WHERE delivered_at IS NULL`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -117,12 +131,12 @@ func get(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, id string) (Record, error) {
 	var record Record
-	var data, result []byte
+	var data, curve, result []byte
 	var target sql.NullString
 	var uid, phase string
 	err := db.QueryRowContext(ctx, `SELECT id, status, created_at, plan, coalesce(image,''), result, coalesce(failure,''),
-		cluster_target, coalesce(cluster_job_uid,''), coalesce(cluster_phase,'') FROM runs WHERE id = $1`, id).
-		Scan(&record.ID, &record.Status, &record.CreatedAt, &data, &record.Image, &result, &record.Error, &target, &uid, &phase)
+		cluster_target, coalesce(cluster_job_uid,''), coalesce(cluster_phase,''),cancel_requested,started_at,finished_at,curve,coalesce(logs,'') FROM runs WHERE id = $1`, id).
+		Scan(&record.ID, &record.Status, &record.CreatedAt, &data, &record.Image, &result, &record.Error, &target, &uid, &phase, &record.Cancel, &record.Started, &record.Finished, &curve, &record.Logs)
 	if err != nil {
 		return Record{}, err
 	}
@@ -135,6 +149,7 @@ func get(ctx context.Context, db interface {
 			return Record{}, err
 		}
 	}
+	record.Curve = curve
 	record.Result = result
 	return record, nil
 }

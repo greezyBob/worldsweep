@@ -1,0 +1,16 @@
+{
+  "name": "Which features fit a circle?",
+  "workload": "classifier-cpu-v1",
+  "seeds": [7, 19, 42, 61],
+  "validation_seeds": [101, 102, 103, 104],
+  "grid": {
+    "features": ["linear", "quadratic", "fourier"],
+    "learning_rate": ["0.05", "0.2"]
+  },
+  "gpus_per_run": 0,
+  "timeout_seconds": 3,
+  "max_compute_seconds": 96,
+  "objective": "accuracy",
+  "min_accuracy": 0.9,
+  "strategy": "adaptive"
+}

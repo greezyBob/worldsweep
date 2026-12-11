@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link id="favicon" rel="icon" href="/icons/parallax.svg" />
+    <title>Worldsweep · Experiments</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <button
+          class="brand"
+          id="brand"
+          title="Choose a Worldsweep icon"
+          aria-label="Choose a Worldsweep icon"
+        >
+          <img src="/icons/parallax.svg" id="symbol" alt="" />Worldsweep
+        </button>
+        <span class="workspace">Experiment lab</span>
+        <span id="connection" role="status">Connecting</span>
+        <button
+          id="themeButton"
+          popovertarget="paletteMenu"
+          aria-label="Choose colour scheme"
+        >
+          <span class="swatch"></span><span id="themeName">Nebula</span
+          ><svg
+            width="12"
+            height="12"
+            viewBox="0 0 12 12"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.4"
+          >
+            <path d="m2 4 4 4 4-4" />
+          </svg>
+        </button>
+        <div popover id="paletteMenu">
+          <h2>Colour scheme</h2>
+          <div id="palettes"></div>
+          <button id="changeIcon">Choose Worldsweep icon ↗</button>
+        </div>
+        <button id="create" class="primary">
+          <span aria-hidden="true">＋</span> New experiment
+        </button>
+      </div>
+    </header>
+    <div class="shell">
+      <aside id="side">
+        <div class="row">
+          <h2>Experiments</h2>
+          <button
+            id="refresh"
+            aria-label="Refresh history"
+            title="Refresh history"
+          >
+            ↻
+          </button>
+        </div>
+        <label class="search"
+          ><svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <circle cx="10" cy="10" r="7" />
+            <path d="m15 15 6 6" /></svg
+          ><input
+            id="search"
+            type="search"
+            placeholder="Search experiments"
+            aria-label="Search recent sweeps"
+        /></label>
+        <nav id="history"></nav>
+        <div class="asideFoot">
+          <div class="wave" aria-hidden="true"></div>
+          One hypothesis.<br />Many worlds.
+        </div>
+      </aside>
+      <main>
+        <p id="error" role="alert"></p>
+        <section id="content"></section>
+      </main>
+    </div>
+    <dialog id="identity">
+      <div class="row">
+        <h2>Choose your icon</h2>
+        <button data-close>Close</button>
+      </div>
+      <div id="options"></div>
+      <p class="muted">Your choice is saved in this browser.</p>
+    </dialog>
+    <dialog id="editor">
+      <div class="row">
+        <h2 id="title">New experiment</h2>
+        <button data-close>Close</button>
+      </div>
+      <div id="edit">
+        <label
+          >Workload template
+          <select id="templates"></select
+        ></label>
+        <p class="muted">
+          Edit the plan below. The first configuration is the baseline.
+        </p>
+        <textarea
+          id="spec"
+          spellcheck="false"
+          aria-label="Experiment JSON"
+        ></textarea>
+        <button class="primary" id="preview">Review plan →</button>
+      </div>
+      <div id="review" hidden>
+        <div id="plan"></div>
+        <div class="actions">
+          <button id="back">Edit</button
+          ><button class="primary" id="submit">Approve &amp; run</button>
+        </div>
+      </div>
+      <p id="issue" role="alert"></p>
+    </dialog>
+    <dialog id="detail">
+      <div class="row">
+        <h2>Run details</h2>
+        <button data-close>Close</button>
+      </div>
+      <div id="metrics"></div>
+    </dialog>
+  </body>
+</html>

@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"github.com/greezyBob/worldsweep/internal/api"
+	"github.com/greezyBob/worldsweep/internal/experiment"
 	"github.com/greezyBob/worldsweep/internal/runstore"
 	"github.com/greezyBob/worldsweep/internal/webhook"
 	"github.com/greezyBob/worldsweep/internal/worker"
 )
 
 func main() {
+	cpu := flag.Bool("cpu", false, "run one lightweight CPU classifier slot alongside the API")
 	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address")
 	image := flag.String("worker-image", "", "process one queued run using this immutable local image ID, then exit")
 	clusterImage := flag.String("cluster-image", "", "reconcile Kubernetes Jobs using this registry image pinned by digest")
@@ -28,6 +30,14 @@ func main() {
 	watch := flag.Bool("watch", false, "keep the worker running to pick up new submissions")
 	flag.Parse()
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if err := experiment.LoadRegistry(os.Getenv("WORLDSWEEP_REGISTRY")); err != nil {
+		logger.Error("registry", "error", err)
+		os.Exit(2)
+	}
+	if *cpu && (*image != "" || *clusterImage != "" || os.Getenv("WORLDSWEEP_DATABASE_URL") == "") {
+		logger.Error("-cpu requires API mode with WORLDSWEEP_DATABASE_URL")
+		os.Exit(2)
+	}
 	if (*watch && *image == "" && *clusterImage == "") || (*image != "" && *clusterImage != "") {
 		logger.Error("select exactly one of -worker-image or -cluster-image when running a worker")
 		os.Exit(2)
@@ -49,7 +59,7 @@ func main() {
 		}
 		stop()
 	} else {
-		serveErr = serve(*addr, logger)
+		serveErr = serve(*addr, logger, *cpu)
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	telemetryErr := shutdownTelemetry(shutdown)
@@ -60,7 +70,7 @@ func main() {
 	}
 }
 
-func serve(addr string, logger *slog.Logger) error {
+func serve(addr string, logger *slog.Logger, cpu bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var store *runstore.Store
@@ -80,6 +90,12 @@ func serve(addr string, logger *slog.Logger) error {
 		return err
 	}
 	defer listener.Close()
+	if cpu {
+		work, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); worker.RunCPU(work, store) }()
+		defer func() { cancel(); <-done }()
+	}
 	if endpoint := os.Getenv("WORLDSWEEP_WEBHOOK_URL"); endpoint != "" {
 		dispatcher, err := webhook.New(store, endpoint)
 		if err != nil {

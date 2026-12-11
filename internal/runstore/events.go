@@ -8,6 +8,8 @@ import (
 )
 
 type Completion struct {
+	Cancelled   int       `json:"cancelled,omitempty"`
+	Pruned      int       `json:"pruned,omitempty"`
 	ID          string    `json:"event_id"`
 	Type        string    `json:"type"`
 	ResourceID  string    `json:"resource_id"`
@@ -33,8 +35,8 @@ func (s *Store) ClaimCompletion(ctx context.Context) (Completion, int, error) {
 	err := s.db.QueryRowContext(ctx, `UPDATE completion_events SET attempt=attempt+1,available_at=now()+interval '30 seconds'
 		WHERE id=(SELECT id FROM completion_events WHERE delivered_at IS NULL AND available_at<=now()
 		ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-		RETURNING id,kind,resource_id,completed_at,succeeded,failed,attempt`).
-		Scan(&event.ID, &event.Type, &event.ResourceID, &event.CompletedAt, &event.Succeeded, &event.Failed, &attempt)
+		RETURNING id,kind,resource_id,completed_at,succeeded,failed,cancelled,pruned,attempt`).
+		Scan(&event.ID, &event.Type, &event.ResourceID, &event.CompletedAt, &event.Succeeded, &event.Failed, &event.Cancelled, &event.Pruned, &attempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Completion{}, 0, ErrQueueEmpty
 	}

@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>Parallax</title><defs><linearGradient id="g" x1="0" x2=".85" y1="0" y2="1"><stop stop-color="#e5edff"/><stop offset=".46" stop-color="#b5a2ff"/><stop offset=".75" stop-color="#8a67ff"/><stop offset="1" stop-color="#79ebff"/></linearGradient></defs><path fill="url(#g)" d="M19 54A32 32 0 0 1 76 30Q46 38 19 54M24 70Q54 64 81 47A32 32 0 0 1 24 70"/>
+<path d="M24 43C-29 86 94 45 92 29Q92 24 76 27M14 65C34 73 88 42 92 32" stroke="url(#g)" stroke-width="4" stroke-linecap="round" fill="none"/>
+<path d="M74 6Q75 17 86 18Q75 19 74 30Q73 19 62 18Q73 17 74 6" fill="#f8f5ff"/></svg>

@@ -23,7 +23,7 @@ func SubmitRun(ctx context.Context, store *runstore.Store, id uuid.UUID, spec ex
 }
 
 func SubmitSweep(ctx context.Context, store *runstore.Store, id uuid.UUID, spec experiment.Spec) (runstore.Sweep, bool, error) {
-	plan, err := executablePlan(spec, 6)
+	plan, err := executablePlan(spec, 256)
 	if err != nil {
 		return runstore.Sweep{}, false, err
 	}
@@ -31,22 +31,15 @@ func SubmitSweep(ctx context.Context, store *runstore.Store, id uuid.UUID, spec 
 }
 
 func executablePlan(spec experiment.Spec, maxRuns int) (experiment.Plan, error) {
-	plan, err := experiment.Preview(spec)
+	plan, err := experiment.Review(spec)
 	if err != nil {
 		return experiment.Plan{}, &InvalidSpec{err.Error()}
 	}
-	spec = plan.Spec
-	const workloadRule = "submission requires cifar10-cnn-smoke-v1, fp32 or fp16 precision, and a timeout of at most 120 seconds"
-	if spec.Workload != "cifar10-cnn-smoke-v1" || len(spec.Grid) != 1 || len(spec.Grid["precision"]) == 0 || spec.TimeoutSeconds > 120 {
-		return experiment.Plan{}, &InvalidSpec{workloadRule}
-	}
-	for _, precision := range spec.Grid["precision"] {
-		if precision != "fp32" && precision != "fp16" {
-			return experiment.Plan{}, &InvalidSpec{workloadRule}
-		}
+	if plan.Spec.Revision != spec.Revision {
+		return experiment.Plan{}, &InvalidSpec{"preview this workload first and submit the returned spec with workload_revision"}
 	}
 	if plan.RunCount > maxRuns {
-		return experiment.Plan{}, &InvalidSpec{"submit exactly one run or a sweep of up to six runs"}
+		return experiment.Plan{}, &InvalidSpec{"submit exactly one run to this endpoint"}
 	}
 	return plan, nil
 }
