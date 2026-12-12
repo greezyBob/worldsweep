@@ -60,7 +60,7 @@ function sidebar() {
       .filter((r) => r.name.toLowerCase().includes(q))
       .map(
         (r) =>
-          `<button data-id="${r.id}" class="${current === r.id ? "active" : ""}" aria-current="${current === r.id}"><span class="planet" style="--hue:${parseInt(r.id.slice(0, 2), 16) * 2}deg"></span><span><span class="historyName">${esc(r.name)}</span><small>${date(r.submitted_at)}</small><small class="status"> ${r.running + r.queued ? "Active" : r.failed ? "Failed" : r.cancelled ? "Cancelled" : "Complete"}</small></span></button>`,
+          `<button data-id="${r.id}" class="${current === r.id ? "active" : ""}" aria-current="${current === r.id}"><span><span class="historyName">${esc(r.name)}</span><small>${date(r.submitted_at)}</small><small class="status"> ${r.running + r.queued ? "Active" : r.failed ? "Failed" : r.cancelled ? "Cancelled" : "Complete"}</small></span></button>`,
       )
       .join("") || "<small>No matching experiments</small>";
 }
@@ -112,7 +112,7 @@ function pairedChart(report, runs) {
   );
   const pairs = leader.filter((row) => baseline.has(row.seed));
   if (!pairs.length) return "";
-  return `<div class="card"><div class="row"><h2>${icon("pulse")}Accuracy by seed</h2>
+  return `<div class="card"><div class="row"><h2>Accuracy by seed</h2>
  <small><span class="dot base"></span> Baseline &nbsp; <span class="dot winner"></span> Leader</small></div>
  <div class="pairs">${pairs
    .map((row) => {
@@ -262,7 +262,7 @@ const shortParams = (p) =>
     )
     .join(" <em>·</em> ");
 function comparison(groups, leader) {
-  return `<section class="card compare"><div class="row"><h2>${icon("chart")}Configuration accuracy</h2><small>${groups.length} tested</small></div>
+  return `<section class="card compare"><div class="row"><h2>Configuration accuracy</h2><small>${groups.length} tested</small></div>
  <div class="bars">${groups
    .map(
      (
@@ -277,7 +277,7 @@ function comparison(groups, leader) {
 }
 function timeline(runs) {
   const total = runs.length;
-  return `<section class="card"><div class="row"><h2>${icon("pulse")}Run status</h2><small>${total} runs</small></div><div class="bars">${[
+  return `<section class="card"><div class="row"><h2>Run status</h2><small>${total} runs</small></div><div class="bars">${[
     "succeeded",
     "running",
     "queued",
@@ -325,22 +325,26 @@ function reportHeader(spec, r, runs, validation) {
     : best
       ? `<button class="follow" data-mode="validate">Validate on fresh seeds ${icon("arrow")}</button>`
       : "";
-  return `<div class="row heading"><div class="crumb">${icon("stack")} <span>${meta}</span> <em>/</em> <span class="mono">${current.slice(0, 8)}</span> <span class="state ${status === "Complete" ? "ok" : ""}">${status}</span></div>
+  return `<div class="row heading"><div class="crumb"><span>${meta}</span> <em>/</em> <span class="mono">${current.slice(0, 8)}</span> <span class="state ${status === "Complete" ? "ok" : ""}">${status}</span></div>
  <div class="actions"><button data-mode="fork">${icon("fork")}Fork plan</button><a class="button" href="/v1/sweeps/${current}/report" download="report.json">${icon("export")}Export JSON</a></div></div>
  <h1>${esc(title)}</h1>
- <div class="meta">${icon("cpu")}${spec.gpus_per_run ? "GPU" : "CPU"}<em>·</em>${esc(spec.workload)}<em>·</em>${esc(spec.strategy || "grid")}<em>·</em>${pct(spec.min_accuracy || 0)} floor ${spec.parent_sweep_id ? `<button class="link" data-id="${esc(spec.parent_sweep_id)}">${icon("fork")}Parent sweep ↗</button>` : ""}</div>
- <section class="hero"><div class="cosmos"><div class="eyebrow">${icon("target")}${best ? (isSpeed ? "Best throughput · samples/s" : "Best accuracy") : "Runs resolved"}</div>
+ <div class="meta">${spec.gpus_per_run ? "GPU" : "CPU"}<em>·</em>${esc(spec.workload)}<em>·</em>${esc(spec.strategy || "grid")}<em>·</em>${pct(spec.min_accuracy || 0)} floor ${spec.parent_sweep_id ? `<button class="link" data-id="${esc(spec.parent_sweep_id)}">${icon("fork")}Parent sweep ↗</button>` : ""}</div>
+ <section class="hero"><div class="cosmos"><div class="eyebrow">${best ? (isSpeed ? "Best throughput · samples/s" : "Best accuracy") : "Runs resolved"}</div>
  <div class="score"><strong>${metric}</strong>${best && r.best_index > 0 ? `<span class="delta ${gain < 0 ? "minus" : ""}">${gain >= 0 ? "↗ +" : "↘ "}${gain.toFixed(2)} ${isSpeed ? "samples/s" : "pp"}</span><span class="versus">vs baseline</span>` : ""}</div>
  <div class="config">${best ? shortParams(best.parameters) + ` <em>·</em> ${best.pairs} paired seed${best.pairs === 1 ? "" : "s"}` : esc(r.recommendation)}</div>
  <div class="actions">${next}${retry ? '<button data-mode="retry">Review retries</button>' : ""}${!r.complete ? '<button class="danger" id="cancel">Cancel sweep</button>' : ""}</div></div>
- <div class="stats">${[
-   ["stack", "Resolved", done + " / " + runs.length],
-   ["check", "Succeeded", runs.filter((x) => x.status === "succeeded").length],
-   ["fork", "Pruned", runs.filter((x) => x.status === "pruned").length],
-   ["cpu", "GPU estimate", cost(r.estimate)],
- ]
-   .map(([i, k, v]) => `<div>${icon(i)}<small>${k}</small><b>${v}</b></div>`)
-   .join("")}</div></section>
+ <div class="stats">
+ <span>${runs.filter((x) => x.status === "succeeded").length} of ${runs.length} succeeded</span>
+ ${["running", "queued", "pruned", "failed", "cancelled"]
+   .map((status) => {
+     const n = runs.filter((x) => x.status === status).length;
+     return n
+       ? `<span class="${status === "failed" ? "danger" : ""}">${n} ${status}</span>`
+       : "";
+   })
+   .join("")}
+ ${spec.gpus_per_run ? `<span>GPU estimate ${cost(r.estimate)}</span>` : ""}
+ </div></section>
  <div class="tabs">${["overview", "runs", "plan"].map((k) => `<button data-tab="${k}" aria-pressed="${tab === k}">${k}${k === "runs" ? ` <span>${runs.length}</span>` : ""}</button>`).join("")}</div>`;
 }
 
@@ -349,7 +353,7 @@ function render({ runs, spec, report: r, validation_sweep_id }) {
   if (tab === "plan") {
     $("content").innerHTML =
       head +
-      `<section class="card"><div class="row"><h2>${icon("grid")}Approved specification</h2><small>Up to ${r.estimate.max_compute_seconds}s of compute</small></div><pre>${esc(JSON.stringify(spec, null, 2))}</pre></section>`;
+      `<section class="card"><div class="row"><h2>Approved specification</h2><small>Up to ${r.estimate.max_compute_seconds}s of compute</small></div><pre>${esc(JSON.stringify(spec, null, 2))}</pre></section>`;
     return;
   }
   const groupRows = r.groups
@@ -365,15 +369,15 @@ function render({ runs, spec, report: r, validation_sweep_id }) {
     )
     .join("");
   const overview = `<div class="plots">${comparison(r.groups, r.best_index)}${pairedChart(r, runs) || timeline(runs)}</div>
- <div class="card"><div class="row"><h2>${icon("grid")}Configuration comparison</h2><small>◆ Accuracy / speed frontier</small></div>
+ <div class="card"><div class="row"><h2>Configuration comparison</h2><small>◆ Accuracy / speed frontier</small></div>
  <div class="scroll"><table><thead><tr><th>Configuration</th><th>Pairs</th><th>Accuracy</th><th>Δ pp</th><th>SD pp</th><th>Samples/s</th><th>◆</th></tr></thead><tbody>${groupRows}</tbody></table></div>
  <small>Δ and sample SD use matched seeds against the baseline, in percentage points. Only fully paired configurations qualify.</small></div>
  `;
   const ledger = `
- <div class="card"><h2>${icon("stack")}Run ledger</h2><small>${r.timed_runs ? Number(r.training_seconds).toFixed(3) + "s measured training over " + r.timed_runs + " runs" : ""}${r.training_cost_usd != null ? " · $" + Number(r.training_cost_usd).toFixed(4) + " training only" : ""}</small><div class="scroll"><table><thead><tr><th>Configuration</th><th>Seed</th><th>Status</th><th>Accuracy</th><th>Queue</th><th>Elapsed</th><th>Run</th></tr></thead><tbody>
+ <div class="card"><h2>Run ledger</h2><small>${r.timed_runs ? Number(r.training_seconds).toFixed(3) + "s measured training over " + r.timed_runs + " runs" : ""}${r.training_cost_usd != null ? " · $" + Number(r.training_cost_usd).toFixed(4) + " training only" : ""}</small><div class="scroll"><table><thead><tr><th>Configuration</th><th>Seed</th><th>Status</th><th>Accuracy</th><th>Queue</th><th>Elapsed</th><th>Run</th></tr></thead><tbody>
  ${runs.map((x) => `<tr><td>${params(x.parameters)}</td><td>${x.seed}</td><td><span class="badge ${esc(x.status)}">${esc(x.cancel_requested && x.status === "running" ? "stopping" : x.cluster?.phase || x.status)}</span></td><td>${x.metrics ? pct(x.metrics.validation_accuracy) : "—"}</td><td>${x.started_at ? ((new Date(x.started_at) - new Date(x.created_at)) / 1000).toFixed(2) + "s" : "—"}</td><td>${x.started_at ? ((new Date(x.finished_at || Date.now()) - new Date(x.started_at)) / 1000).toFixed(2) + "s" : "—"}</td><td><button class="link" data-run="${x.id}">${x.id.slice(0, 7)} ↗</button></td></tr>`).join("")}</tbody></table></div></div>
  <p class="note">GPU estimates use planned timeouts and the supplied rate. Elapsed time includes dispatch and admission.</p>`;
-  $("content").innerHTML = head + (tab === "overview" ? overview : "") + ledger;
+  $("content").innerHTML = head + (tab === "overview" ? overview : ledger);
 }
 function template() {
   const w = catalog[$("templates").selectedIndex];
